@@ -378,6 +378,56 @@ fn faint_noise_settles_without_leaving_a_trail() {
 }
 
 #[test]
+fn a_faint_line_stays_visible_while_it_moves() {
+    let (width, height) = (160, 64);
+    let options = Options { stability: 0.3, ..Options::default() };
+    for step in [1, 2, 8] {
+        let mut engine = Engine::new(sheet(true));
+        for left in (0..10).map(|i| 40 + i * step) {
+            engine.convert(&upright_lines(width, height, &[(left, 0, 64, 12)]), width, &options);
+            let here = ink_in_columns(&engine, width, left - 4..left + 6);
+            assert!(here > 40.0, "{step} {left} {here}");
+        }
+    }
+}
+
+#[test]
+fn a_ramp_frame_in_between_does_not_mix_two_shapes() {
+    let picture = |width, height| upright_lines(width, height, &[(40, 0, height, 12)]);
+    let options = |style| Options { style, stability: 0.3, ..Options::default() };
+    let mut engine = Engine::new(sheet(true));
+    engine.convert(&picture(160, 64), 160, &options(Style::Line));
+    engine.convert(&picture(64, 160), 64, &options(Style::Ramp));
+    engine.convert(&picture(64, 160), 64, &options(Style::Line));
+    let mut fresh = Engine::new(sheet(true));
+    fresh.convert(&picture(64, 160), 64, &options(Style::Line));
+    assert_eq!(engine.target(), fresh.target());
+}
+
+#[test]
+fn a_line_that_joins_from_two_ends_counts_as_one() {
+    let (width, height) = (160, 64);
+    for tilt in [-0.05, 0.05] {
+        let mut picture: Vec<u8> = (0..width * height)
+            .map(|i| {
+                let (x, y) = ((i % width) as f32 - 80.0, (i / width) as f32);
+                let bottom = 28.0 + x * tilt - (x / 40.0).powi(2) * 14.0;
+                if x.abs() < 40.0 && (y - bottom).abs() < 1.0 { 165 } else { 255 }
+            })
+            .collect();
+        for i in 0..15 {
+            for y in 36..60 {
+                picture[y * width + 12 + i * 9..][..2].fill(165);
+            }
+        }
+        let mut engine = Engine::new(sheet(true));
+        engine.convert(&picture, width, &Options::default());
+        let ink = engine.target()[..width * 32].iter().sum::<f32>();
+        assert!(ink > 80.0, "{tilt} {ink}");
+    }
+}
+
+#[test]
 fn any_size_converts_twice() {
     for width in [1, 2, 3, 4, 5, 15, 16, 17, 33] {
         for rows in [1, 2, 5] {

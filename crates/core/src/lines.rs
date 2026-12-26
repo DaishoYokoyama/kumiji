@@ -3,25 +3,20 @@ use crate::filter::{blur, gaussian};
 const LINE_SIGMA: f32 = 1.4;
 const SURROUND_SIGMA: f32 = 2.4;
 const FAINTEST: f32 = 0.004;
-/// 混み具合と、動いたかどうかを調べる升目の大きさ。
 const TILE: usize = 16;
 
-/// 絵の濃さから、輪郭と細い線を1画素の幅で取り出す。
-///
-/// 毛や草むらの短い線は、線の強さでは顔や輪郭と見分けられない。近い点をつないで1本の線にし、
-/// 長さと、まわりの混み具合で選ぶ。
 #[derive(Default)]
 pub struct Lines {
     response: Vec<f32>,
     surround: Vec<f32>,
     settled: Vec<f32>,
+    settled_width: usize,
     peaks: Vec<Peak>,
     labels: Vec<u32>,
     strokes: Vec<Stroke>,
     map: Vec<f32>,
 }
 
-/// 線の峰にあたる1画素。
 struct Peak {
     x: u32,
     y: u32,
@@ -29,7 +24,7 @@ struct Peak {
     label: u32,
 }
 
-/// つながった線1本。`parent` が自分でないものは、ほかの線にまとめられている。
+/// `parent` が自分でないものは、ほかの線にまとめてある。
 #[derive(Clone, Copy)]
 struct Stroke {
     parent: u32,
@@ -47,10 +42,12 @@ impl Lines {
     /// `settle` が true なら、前回とほとんど変わらない場所のノイズをならす。
     pub fn trace(&mut self, ink: &[f32], width: usize, detail: f32, settle: bool) -> &[f32] {
         self.respond(ink, width);
-        if settle && self.settled.len() == ink.len() {
+        let settle = settle && (self.settled_width, self.settled.len()) == (width, ink.len());
+        if settle {
             self.settle(width);
         } else {
             self.settled.clone_from(&self.response);
+            self.settled_width = width;
         }
         self.thin(width);
         let threshold = self.threshold(ink.len(), detail);
@@ -68,8 +65,8 @@ impl Lines {
 
     /// 動いた升目まで前のフレームと混ぜると残像が出るので、升目ごとに一番大きい変化で決める。
     fn settle(&mut self, width: usize) {
-        const NOISE: f32 = 0.01;
-        const LEAST: f32 = 0.15;
+        const NOISE: f32 = 0.005;
+        const LEAST: f32 = 0.1;
         let bands = self.response.chunks_mut(width * TILE);
         for (new, old) in bands.zip(self.settled.chunks_mut(width * TILE)) {
             let mut changes = vec![[0.0f32; TILE]; width.div_ceil(TILE)];
@@ -95,7 +92,6 @@ impl Lines {
         }
     }
 
-    /// 峰の画素だけを残す。粗くした絵にも線がある所を強くする。
     fn thin(&mut self, width: usize) {
         let broad = Broad::new(&self.surround, width);
         self.peaks.clear();
@@ -126,7 +122,6 @@ impl Lines {
         }
     }
 
-    /// `detail` で決まる画素の数に収まる、線の強さの下限。
     fn threshold(&self, pixels: usize, detail: f32) -> f32 {
         const BINS: usize = 512;
         const SCALE: f32 = BINS as f32 * 2.0;
@@ -145,7 +140,6 @@ impl Lines {
         FAINTEST
     }
 
-    /// `threshold` の半分より強い画素を、[`REACH`] 以内のものどうしつなぐ。
     fn connect(&mut self, width: usize, threshold: f32) {
         const REACH: usize = 3;
         self.peaks.retain(|peak| peak.strength > threshold * 0.5);
@@ -183,7 +177,6 @@ impl Lines {
         }
     }
 
-    /// 長い線だけを残す。混んだ場所ほど、また弱い線ほど、長くないと残さない。
     fn keep_long(&mut self, width: usize, threshold: f32) {
         const LENGTH: f32 = 20.0;
         const CROWD_LENGTH: f32 = 450.0;
@@ -208,7 +201,6 @@ impl Lines {
             let stroke = &self.strokes[peak.label as usize];
             let [across, down] = [stroke.right - stroke.left, stroke.bottom - stroke.top]
                 .map(|length| (length + 1) as f32);
-            // 弱い線との差がはっきりした線は、毛ではなく描かれた線とみて、短くても残す。
             let ratio = stroke.strength / (stroke.count * threshold);
             let needed = (LENGTH / ratio + CROWD_LENGTH * stroke.crowd / stroke.count)
                 * (CLEAR / ratio).min(1.0);
@@ -253,7 +245,6 @@ fn join(strokes: &mut [Stroke], label: u32, other: u32) -> u32 {
     kept
 }
 
-/// 縦横を4分の1にした絵の、線の強さ。毛の1本ずつは消え、目や輪郭は残る。
 struct Broad {
     map: Vec<f32>,
     width: usize,
