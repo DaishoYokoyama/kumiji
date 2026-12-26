@@ -8,7 +8,7 @@ const START = { ...DEFAULTS, rows: 30, stability: 0.3 };
 const LEVELS = {
   rows: { label: "行数", min: 10, max: 60, step: 1 },
   detail: { label: "線の量", min: 0, max: 1, styles: ["line", "tone"] },
-  prune: { label: "短い線を落とす強さ", min: 0, max: 4, styles: ["line", "tone"] },
+  prune: { label: "短い線を落とす強さ", min: 0, max: 6, styles: ["line", "tone"] },
   outline: { label: "重ねる線の濃さ", min: 0, max: 4, styles: ["tone"] },
   brightness: { label: "明るさ", min: -1, max: 1, styles: ["tone", "ramp"] },
   contrast: { label: "明暗の差", min: 0, max: 4, styles: ["tone", "ramp"] },

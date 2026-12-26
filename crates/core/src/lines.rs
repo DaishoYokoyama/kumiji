@@ -179,8 +179,8 @@ impl Lines {
     }
 
     fn keep_long(&mut self, width: usize, threshold: f32, prune: f32) {
-        const LENGTH: f32 = 20.0;
-        const CROWD_LENGTH: f32 = 450.0;
+        const LENGTH: f32 = 8.0;
+        const CROWD_LENGTH: f32 = 180.0;
         const CLEAR: f32 = 2.5;
         let columns = width.div_ceil(TILE) + 2;
         let rows = (self.response.len() / width).div_ceil(TILE) + 2;

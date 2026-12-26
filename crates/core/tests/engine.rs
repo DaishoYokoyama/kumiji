@@ -443,11 +443,11 @@ fn crowded_lines_go_unless_they_are_long_or_clear() {
         [(0..10, 140), (230..252, LENGTH), (166..182, 10), (26..152, 5 * 14 * LENGTH)]
             .map(|(columns, length)| ink_in_columns(&engine, width, columns) / length as f32)
     };
-    let [long, open, clear, crowd] = kept(1.0);
+    let [long, open, clear, crowd] = kept(2.5);
     assert!(long.min(open).min(clear) > 0.3 && crowd < 0.03, "{long} {open} {clear} {crowd}");
     let [.., crowd] = kept(0.0);
     assert!(crowd > 0.3, "0でも短い線が落ちる: {crowd}");
-    let [long, open, ..] = kept(3.0);
+    let [long, open, ..] = kept(7.5);
     assert!(long > 0.15 && open < 0.03, "{long} {open}");
 }
 
