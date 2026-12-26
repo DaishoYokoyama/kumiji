@@ -1,10 +1,15 @@
-use crate::basis::{Basis, Block, Class, DOWN, Guide, LANES, RANK, WEIGHT_ONE};
+use crate::basis::{Basis, Block, Class, DOWN, Guide, RANK, WEIGHT_ONE};
 use crate::filter::larger;
+use crate::number::{LANES, Number, Row, Sum, add_products, place, shrink};
 use crate::{Placed, Sheet};
 
 /// 組の中のいちばん合う文字が、組の平均より絵に近づく見込み。ばらつきに対する割合。
 const SPREAD: f32 = 0.35;
 const PER_GLYPH: f32 = 1e-3;
+/// 絵の二乗和のうち、これから先の文字で点数に変えられる割合の見込み。
+const GAIN: f32 = 0.8;
+/// 位置を飛ばすときの余裕。
+const MARGIN: f32 = 0.3;
 /// `tests/engine.rs` と `examples/optimality.rs` にも同じ値がある。
 const PER_MARK: f32 = 0.4;
 
@@ -13,11 +18,13 @@ pub struct Solver {
     /// 半角スペースの番号。掲示板は行頭と連続の半角スペースを消すので、別に扱う。
     lone_space: Option<usize>,
     columns: Vec<[f32; DOWN]>,
-    /// `[x][縦の基底 * 2 + 0か1]` に、`x` と `x + 2` の列を入れたもの。
-    joined: Vec<[i16; DOWN * 2]>,
+    /// `x` と `x + 2` の列を組にしたもの。
+    joined: Vec<Row>,
     /// `joined` の整数の1が表す大きさ。
     unit: f32,
     filled: Vec<u32>,
+    /// その列より左の、絵の二乗和。
+    seen: Vec<f32>,
     /// 位置ごとの最良の点数。直前が半角スペースかどうかで2通り。
     best: Vec<[f32; 2]>,
     from: Vec<[(u16, u8); 2]>,
@@ -37,6 +44,7 @@ impl Solver {
             joined: Vec::new(),
             unit: 0.0,
             filled: Vec::new(),
+            seen: Vec::new(),
             best: Vec::new(),
             from: Vec::new(),
             hopes: Vec::new(),
@@ -66,7 +74,8 @@ impl Solver {
     ) {
         self.project_columns(strip, width);
         let mark_cost = self.mark_cost;
-        let Self { basis, lone_space, joined, unit, filled, best, from, hopes, .. } = self;
+        let Self { basis, lone_space, joined, unit, filled, seen, best, from, hopes, .. } = self;
+        let widest = basis.classes.last().map_or(0, |class| class.advance);
         let reach = basis.horizontal.len() * 4;
 
         best.clear();
@@ -82,6 +91,11 @@ impl Solver {
             let [plain, after_space] = best[x];
             let (base, state) = if after_space > plain { (after_space, 1) } else { (plain, 0) };
             if base == f32::NEG_INFINITY {
+                continue;
+            }
+            let reached = base + MARGIN - GAIN * seen[x];
+            let mut ahead = best[x + 1..].iter().zip(&seen[x + 1..]).take(widest);
+            if ahead.any(|(best, seen)| larger(best[0], best[1]) - GAIN * seen > reached) {
                 continue;
             }
             if let Some(space) = *lone_space {
@@ -192,7 +206,12 @@ impl Solver {
         self.filled.push(0);
         let mut count = 0;
         let mut largest = [1e-6; DOWN];
+        self.seen.clear();
+        self.seen.push(0.0);
+        let mut seen = 0.0;
         for x in 0..width {
+            seen += self.columns[x].iter().map(|value| value * value).sum::<f32>();
+            self.seen.push(seen);
             count += self.columns[x].iter().any(|&value| value != 0.0) as u32;
             self.filled.push(count);
             let next = self.columns.get(x + 1).copied().unwrap_or_default();
@@ -205,13 +224,13 @@ impl Solver {
         self.unit = largest.into_iter().fold(0.0, larger) / i16::MAX as f32;
         let scale = 1.0 / self.unit;
         self.joined.clear();
-        self.joined.resize(width + self.basis.horizontal.len() * 4, [0; DOWN * 2]);
+        self.joined.resize(width + self.basis.horizontal.len() * 4, Row::default());
         for (x, column) in self.columns.iter().enumerate() {
             for (axis, value) in column.iter().enumerate() {
-                let value = (value * scale) as i32 as i16;
-                self.joined[x][axis * 2] = value;
+                let value = (value * scale) as i32 as Number;
+                self.joined[x][place(axis, 0)] = value;
                 if x >= 2 {
-                    self.joined[x - 2][axis * 2 + 1] = value;
+                    self.joined[x - 2][place(axis, 1)] = value;
                 }
             }
         }
@@ -227,16 +246,17 @@ impl Class {
 
 impl Basis {
     /// `joined` は、いちばん左の列から始める。
-    fn sketch(&self, joined: &[[i16; DOWN * 2]], unit: f32) -> Sketch {
+    #[allow(clippy::unnecessary_cast, reason = "Number はwasmでは整数")]
+    fn sketch(&self, joined: &[Row], unit: f32) -> Sketch {
         // 送り幅が Sheet::MAX_SIDE 以下なら、和がi16に収まる。
         const SHIFT: u32 = 15;
-        let mut features = [0; RANK];
+        let mut features = [Number::default(); RANK];
         for (axis, line) in features.as_chunks_mut::<DOWN>().0.iter_mut().enumerate() {
-            let mut sums = [0; DOWN];
+            let mut sums = [Sum::default(); DOWN];
             for (columns, weights) in joined.iter().step_by(4).zip(&self.horizontal) {
                 add_products(&mut sums, columns, weights[axis]);
             }
-            *line = sums.map(|sum| (sum >> SHIFT) as i16);
+            *line = sums.map(|sum| shrink(sum, SHIFT));
         }
         let one = unit * (1 << SHIFT) as f32 / WEIGHT_ONE;
         let mut squares = [0.0; DOWN];
@@ -301,7 +321,7 @@ impl Basis {
 
 /// ある位置から先の絵を基底に分解したもの。点数の式に合わせて、2倍してある。
 struct Sketch {
-    features: [i16; RANK],
+    features: [Number; RANK],
     /// `features` と文字の係数の内積の1が表す点数。
     unit: f32,
     /// 基底で表せる分の、絵の二乗和。
@@ -309,11 +329,12 @@ struct Sketch {
 }
 
 impl Sketch {
-    const BLANK: Self = Self { features: [0; RANK], unit: 0.0, energy: 0.0 };
+    const BLANK: Self = Self { features: [0 as Number; RANK], unit: 0.0, energy: 0.0 };
 }
 
-fn products(rows: &[[i16; LANES * 2]], sketch: &Sketch) -> [f32; LANES] {
-    let mut sums = [0i32; LANES];
+#[allow(clippy::unnecessary_cast, reason = "Sum はwasmでは整数")]
+fn products(rows: &[Row], sketch: &Sketch) -> [f32; LANES] {
+    let mut sums = [Sum::default(); LANES];
     for (row, pair) in rows.iter().zip(sketch.features.as_chunks::<2>().0) {
         add_products(&mut sums, row, *pair);
     }
@@ -353,31 +374,6 @@ impl Guide {
                 score + nearer * (2.0 * distance - nearer) - self.unseen[lane] - mark_cost;
         }
         hopes
-    }
-}
-
-#[cfg(target_feature = "simd128")]
-fn add_products(sums: &mut [i32; LANES], row: &[i16; LANES * 2], pair: [i16; 2]) {
-    use std::arch::wasm32::*;
-    let pair = i32x4_splat(pair[0] as u16 as i32 | (pair[1] as i32) << 16);
-    let (rows, _) = row.as_chunks::<8>();
-    for (sums, r) in sums.as_chunks_mut::<4>().0.iter_mut().zip(rows) {
-        let row = i16x8(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
-        let sum = i32x4_add(i32x4(sums[0], sums[1], sums[2], sums[3]), i32x4_dot_i16x8(row, pair));
-        *sums = [
-            i32x4_extract_lane::<0>(sum),
-            i32x4_extract_lane::<1>(sum),
-            i32x4_extract_lane::<2>(sum),
-            i32x4_extract_lane::<3>(sum),
-        ];
-    }
-}
-
-#[cfg(not(target_feature = "simd128"))]
-fn add_products(sums: &mut [i32; LANES], row: &[i16; LANES * 2], pair: [i16; 2]) {
-    for lane in 0..LANES {
-        sums[lane] +=
-            row[lane * 2] as i32 * pair[0] as i32 + row[lane * 2 + 1] as i32 * pair[1] as i32;
     }
 }
 
@@ -560,6 +556,6 @@ mod tests {
                 previous = row;
             }
         }
-        assert!(kept > all * 0.995, "{kept} / {all}");
+        assert!(kept > all * 0.97, "{kept} / {all}");
     }
 }

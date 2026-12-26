@@ -2,20 +2,20 @@ use std::ops::Range;
 
 use crate::Sheet;
 use crate::filter::{add_scaled, blur, gaussian};
+use crate::number::{LANES, Number, Row, place};
 use crate::target::MATCH_SIGMA;
 
 pub const DOWN: usize = 8;
 pub const ACROSS: usize = 7;
 pub const RANK: usize = DOWN * ACROSS;
 const GUIDE_RANK: usize = DOWN * 4;
-pub const LANES: usize = 8;
 
 /// 全文字の形を、縦の基底と横の基底の積の重み付き和で表したもの。横は隣り合う2列をまとめて扱う。
 pub struct Basis {
     /// `[行][縦の基底]`。
     pub vertical: Vec<[f32; DOWN]>,
     /// 横の基底。`[列の組 / 2][横の基底][列の組 % 2]`。1は [`WEIGHT_ONE`]。
-    pub horizontal: Vec<[[i16; 2]; ACROSS]>,
+    pub horizontal: Vec<[[Number; 2]; ACROSS]>,
     pub classes: Vec<Class>,
     pub blocks: Vec<Block>,
     /// `[i]` は、`i * LANES` 番目からの [`Block`] をまとめたもの。
@@ -39,13 +39,12 @@ pub struct Class {
 pub struct Block {
     pub glyphs: [u16; LANES],
     pub energy: [f32; LANES],
-    /// `[成分の組][文字 * 2 + 組の中の番号]`。
-    pub coefficients: [[i16; LANES * 2]; RANK / 2],
+    pub coefficients: [Row; RANK / 2],
 }
 
 /// 文字の組ごとの、形の平均とばらつき。
 pub struct Guide {
-    pub coefficients: [[i16; LANES * 2]; GUIDE_RANK / 2],
+    pub coefficients: [Row; GUIDE_RANK / 2],
     /// 平均の形の二乗和。
     pub energy: [f32; LANES],
     /// 平均からいちばん離れた文字までの距離。
@@ -133,7 +132,7 @@ impl Basis {
                         [0, 1].map(|side| {
                             let line = horizontal.get(axis);
                             let weight = line.and_then(|line| line.get(two * 2 + side));
-                            (weight.copied().unwrap_or(0.0) * WEIGHT_ONE).round() as i16
+                            (weight.copied().unwrap_or(0.0) * WEIGHT_ONE).round() as Number
                         })
                     })
                 })
@@ -182,9 +181,15 @@ impl Basis {
 const LONGEST: f32 = 4096.0;
 pub const WEIGHT_ONE: f32 = 4096.0;
 
-fn quantize<const N: usize>(parts: [&[f32; RANK]; LANES], scale: f32) -> [[i16; LANES * 2]; N] {
+fn quantize<const N: usize>(parts: [&[f32; RANK]; LANES], scale: f32) -> [Row; N] {
     std::array::from_fn(|pair| {
-        std::array::from_fn(|i| (parts[i / 2][pair * 2 + i % 2] * scale).round() as i16)
+        let mut row = Row::default();
+        for (lane, parts) in parts.iter().enumerate() {
+            for half in 0..2 {
+                row[place(lane, half)] = (parts[pair * 2 + half] * scale).round() as Number;
+            }
+        }
+        row
     })
 }
 

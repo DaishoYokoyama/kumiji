@@ -8,6 +8,7 @@
 mod basis;
 mod filter;
 mod lines;
+mod number;
 mod ramp;
 mod sheet;
 mod solve;
