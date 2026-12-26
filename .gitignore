@@ -1,0 +1,5 @@
+target/
+dist/
+web/kumiji.wasm
+web/aa-lattice-gothic.woff2
+web/glyphs.txt

@@ -1,0 +1,132 @@
+# kumiji
+
+動いているcanvasを毎フレーム、日本のアスキーアート（AA）に変えるエンジンです。画像も動画も同じ処理で変換します。Rustで書き、ブラウザではWebAssemblyで動きます。
+
+## ほかと違うところ
+
+よくある変換は、絵を同じ大きさのマスに切り、マスごとに文字を選びます。このエンジンは、**幅の違う文字を1行ぶん並べる組み合わせ全体**を1つの最適化問題として毎フレーム解きます。日本のAAのように、`／` や `i` や `｀` の幅の違いを使って線の位置を合わせられます。
+
+| | 文字の形を見る | 幅の違う文字を並べる | 動いているcanvasを毎フレーム変換 |
+|---|---|---|---|
+| Three.js の AsciiEffect | × | × | ○ |
+| [chafa-wasm](https://github.com/hectorm/chafa-wasm) | ○ | × | △（ascii-fxの計測で毎秒21フレーム） |
+| [ascii-fx](https://github.com/Amir-Abushanab/ascii-fx) | ○ | ×（マスの中央に置く） | ○（WebGPU。なければワーカーとWebGL2） |
+| [libaaa](https://github.com/Ecspoo/libaaa) | ○ | ○ | △（コマンドで動画に対応。ブラウザは静止画とGIFなど） |
+| このエンジン | ○ | ○ | ○ |
+
+2026年12月26日に、各リポジトリのコードかREADMEを読んで確かめました。ほかのライブラリの速さは、このリポジトリでは測っていません。
+
+- 等幅のマスで足りるなら、ascii-fxのほうが向いています。GPUで動き、色も付きます。
+- libaaaには、色、好きなフォントの読み込み、カーニングの処理、PythonとCから使う機能があります。このエンジンにはありません。
+- libaaaになくてこのエンジンにあるのは、次の3つです。
+  - 絵から線画を取り出す処理
+  - 16pxの日本語フォントを、1ピクセル刻みのすべての位置で照合する処理
+  - ちらつきの抑制を、文字選びと同じ式の中で解く仕組み
+
+## 仕組み
+
+1. **線を取り出す。** 明るさの差から、輪郭と細い線を1ピクセル幅の線にします。「濃淡」では、明るさそのものに線を重ねます。
+2. **文字の形を分解する。** 主成分分析と同じ考え方で、全文字の画像を40個の基底画像の重み付き和にします。16×16画素どうしの比較が、40個の数の内積で済みます。
+3. **1行を丸ごと解く。** 位置 `x` に文字を置いて、絵との差の二乗和がどれだけ減るかを点数にします。空白以外の文字は、1つにつき0.4を引きます。余計な点を打たせないためです。左端から順に「そこまでの最高点」を更新する動的計画法で、合計が最大の並びを選びます。
+4. **見込みのない文字を飛ばす。** 点数の上限が、すでに見つかった点数に届かない文字は計算しません。上限が実際の点数を下回ることはないので、飛ばしても選ばれる並びは変わりません。
+5. **ちらつきを抑える。** 前のフレームと同じ位置に同じ文字を置くと加点します。3の点数に混ぜて一緒に解きます。
+
+点数の計算で近似を使うのは2だけです。近似を使わない総当たりの最高点を100%とし、同じ式で採点すると、24行の線画と写真で91〜99%でした（`optimality`）。差には、掲示板で消える「行頭の半角スペース」と「続けて並べた半角スペース」を避けるぶんも含みます。左から順にいちばん良い文字を選ぶだけだと、`line` で53〜67%です。
+
+3は、前の位置の答えを使って次の位置を解きます。4の打ち切りも、途中の最高点を使います。順番に依存する計算が中心なので、GPUではなくCPUのSIMDで速くしています。
+
+## 使い方
+
+### コマンド
+
+```sh
+cargo run --release -p kumiji-cli -- 写真.jpg --rows 40 --style line
+```
+
+`--style` は `line`（線の形）、`tone`（濃淡と形）、`ramp`（明るさだけ。比較用）から選べます。`--png 出力.png` を付けると画像でも書き出します。
+
+### ブラウザ
+
+```sh
+rustup target add wasm32-unknown-unknown   # 初回だけ
+node tools/build.mjs
+npx http-server web
+```
+
+```js
+import { AaEngine, sheetFromFont } from "./engine.js";
+
+const { instance } = await WebAssembly.instantiateStreaming(fetch("./kumiji.wasm"));
+const letters = document.createElement("canvas").getContext("2d");
+const engine = AaEngine.create(instance, sheetFromFont(letters, "16px MyFont", 16, chars));
+
+// 変換したい絵を context に描いておく。高さは「行数 × 16」にする
+const { data } = context.getImageData(0, 0, width, height);
+engine.input(width, height).set(data);
+const lines = engine.lines(engine.convert({ style: "line", stability: 0.3 }));
+```
+
+WebGLのcanvasや `<video>` は、2Dのcanvasに `drawImage` してから渡します。
+
+### Rust
+
+```rust
+use kumiji::{Engine, Options};
+
+let mut engine = Engine::new(sheet);
+engine.convert(&luma, width, &Options::default());
+println!("{}", engine.text());
+```
+
+`kumiji` は、画素の列を受け取って文字の並びを返すだけです。依存するクレートはなく、画面にもフォントの読み込みにも触りません。
+
+## 構成
+
+| 場所 | 役割 |
+|---|---|
+| `crates/core` | 変換の本体。依存なし、`unsafe` なし |
+| `crates/cli` | コマンドと、測定用の例 |
+| `crates/wasm` | ブラウザ向けのバインディング |
+| `web/engine.js` | wasmを呼ぶ薄いラッパーと、フォントから文字の見本を作る関数 |
+| `web/demo.js` | デモの画面 |
+| `fonts` | 同梱のフォントと、その作り方 |
+
+## 速さ
+
+2.1GHzのXeon、Node.js 22、1スレッド、SIMDありで測った、文字を選ぶ時間の中央値（ミリ秒）です。
+
+| 絵 | 24行 線 | 24行 濃淡 | 40行 線 | 40行 濃淡 |
+|---|---:|---:|---:|---:|
+| 線画（正方形） | 7 | 7 | 15 | 18 |
+| 人物写真（正方形） | 8 | 15 | 25 | 42 |
+| 16:9の写真 | 15 | 28 | 41 | 76 |
+
+- **SIMDなし:** 約2.3〜2.9倍の時間がかかります。
+- **wasmへ画素を渡すコピー:** 0.1〜0.5ミリ秒です。
+
+測り直すには、次を実行します。1つめには [@napi-rs/canvas](https://www.npmjs.com/package/@napi-rs/canvas) が要ります。
+
+```sh
+node tools/bench-wasm.mjs web/kumiji.wasm <@napi-rs/canvas の場所> 40 写真.png
+cargo run --release -p kumiji-cli --example measure -- 40 写真.png
+```
+
+## 苦手な絵
+
+- 毛並みや草むらのように細かい模様が一面にある写真。線の量が模様に使われ、輪郭が埋もれます。
+- 明るさの差が小さい写真の「線」。「濃淡」のほうが向きます。
+- 小さい顔。16px角の文字1つより細かい目や口は写せません。
+- コピーした文字は、同梱のフォントで見たときだけきれいに並びます。MS Pゴシックやその互換フォントとは送り幅が違うので、掲示板に貼るとずれます。
+
+## 元にした研究
+
+- Xuほか「Structure-based ASCII Art」（2010）: 形で文字を選ぶ考え方
+- Xuほか「Texture-Aware ASCII Art Synthesis with Proportional Fonts」（2015）: 幅の違う文字を動的計画法で並べる考え方
+- Chung・Kwon「Fast Text Placement Scheme for ASCII Art Synthesis」（2022）
+- Alex Harri「ASCII characters are not pixels」（2026）
+
+2010年の論文には米国特許 US8457348 があります。対象は、マスに切った絵を対数極座標のヒストグラムで比べる方法で、このエンジンはどちらも使っていません。Google Patentsでは維持費の未納による失効（Expired - Fee Related）と表示されていますが、公式の台帳では確かめていません。
+
+## ライセンス
+
+プログラム本体は [MIT](LICENSE-MIT) と [Apache-2.0](LICENSE-APACHE) のどちらかを選んで使えます。同梱のフォントは [IPAフォントライセンス](fonts/README.md) です。`web/astronaut.jpg` はNASAの公開画像です。

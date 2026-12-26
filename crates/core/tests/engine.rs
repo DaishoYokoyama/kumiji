@@ -1,0 +1,318 @@
+use kumiji::{Art, Engine, Glyph, Options, Sheet, SheetError, Style, luma_from_rgba};
+
+const HEIGHT: usize = 8;
+/// `solve.rs` の同じ名前の値。
+const PER_MARK: f32 = 0.4;
+
+/// 縦棒、横棒、斜め、塗りつぶしなど、幅の違う図形を文字に見立てた小さな見本。
+fn sheet(with_wide_space: bool) -> Sheet {
+    type Shape = (char, usize, fn(usize, usize) -> bool);
+    let shapes: [Shape; 8] = [
+        (' ', 3, |_, _| false),
+        ('\u{3000}', 8, |_, _| false),
+        ('|', 3, |x, _| x == 1),
+        ('-', 5, |_, y| y == 4),
+        ('_', 6, |_, y| y == 7),
+        ('/', 7, |x, y| x + y == 7),
+        ('＼', 8, |x, y| x == y),
+        ('■', 8, |_, _| true),
+    ];
+    let shapes = shapes.iter().filter(|(ch, ..)| with_wide_space || *ch != '\u{3000}');
+    let mut glyphs = Vec::new();
+    let mut coverage = Vec::new();
+    for &(ch, advance, filled) in shapes {
+        glyphs.push(Glyph { ch, advance: advance as u16 });
+        coverage.extend(
+            (0..advance * HEIGHT).map(|i| if filled(i % advance, i / advance) { 255 } else { 0 }),
+        );
+    }
+    Sheet::new(HEIGHT, glyphs, &coverage).unwrap()
+}
+
+fn noise(length: usize, mut seed: u32) -> Vec<u8> {
+    let mut smooth = 128.0f32;
+    (0..length)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            smooth = smooth * 0.6 + (seed % 256) as f32 * 0.4;
+            smooth as u8
+        })
+        .collect()
+}
+
+/// 文字を1つ置いたときの点数を、画素をそのまま足して求める。
+fn gain(sheet: &Sheet, glyph: usize, strip: &[f32], width: usize, x: usize) -> f32 {
+    let advance = sheet.glyphs()[glyph].advance as usize;
+    let shape = blurred(sheet.coverage(glyph), advance);
+    (0..advance * HEIGHT)
+        .map(|i| {
+            let target = strip[i / advance * width + x + i % advance];
+            shape[i] * (2.0 * target - shape[i])
+        })
+        .sum::<f32>()
+        - if shape.iter().any(|&value| value > 0.0) { PER_MARK } else { 0.0 }
+}
+
+fn blurred(coverage: &[u8], advance: usize) -> Vec<f32> {
+    let weights: Vec<f32> = (-3i32..=3).map(|d| (-(d * d) as f32 / 2.0).exp()).collect();
+    let total: f32 = weights.iter().sum();
+    let at = |x: i32, y: i32| {
+        let inside = (0..advance as i32).contains(&x) && (0..HEIGHT as i32).contains(&y);
+        if inside { coverage[y as usize * advance + x as usize] as f32 / 255.0 } else { 0.0 }
+    };
+    (0..advance as i32 * HEIGHT as i32)
+        .map(|i| {
+            let (x, y) = (i % advance as i32, i / advance as i32);
+            let mut sum = 0.0;
+            for (dy, wy) in (-3..).zip(&weights) {
+                for (dx, wx) in (-3..).zip(&weights) {
+                    sum += at(x + dx, y + dy) * wx * wy;
+                }
+            }
+            sum / (total * total)
+        })
+        .collect()
+}
+
+/// 半角スペースしかない見本なら決まりがないので、すべての並びの中の最高点と比べられる。
+#[test]
+fn finds_nearly_the_best_row_among_all_strings() {
+    let width = 90;
+    for seed in 1..=20 {
+        let mut engine = Engine::new(sheet(false));
+        let options = Options { style: Style::Tone, ..Options::default() };
+        let placed =
+            engine.convert(&noise(width * HEIGHT, seed), width, &options).placed().to_vec();
+        let sheet = engine.sheet();
+        let strip = engine.target();
+        let reached: f32 =
+            placed.iter().map(|p| gain(sheet, p.glyph as usize, strip, width, p.x as usize)).sum();
+
+        let mut best = vec![f32::NEG_INFINITY; width + 1];
+        best[0] = 0.0;
+        for x in 0..width {
+            for (glyph, advance) in sheet.glyphs().iter().map(|g| g.advance as usize).enumerate() {
+                if x + advance <= width {
+                    let total = best[x] + gain(sheet, glyph, strip, width, x);
+                    best[x + advance] = best[x + advance].max(total);
+                }
+            }
+        }
+        let highest = best.iter().copied().fold(0.0, f32::max);
+        assert!(highest > 1.0, "見本の絵に何も描かれていない");
+        assert!(reached <= highest + 0.01, "seed {seed}: 総当たりより高い {reached} > {highest}");
+        assert!(reached >= highest * 0.97, "seed {seed}: {reached} / {highest}");
+    }
+}
+
+#[test]
+fn glyphs_fill_the_row_without_gaps_or_overlap() {
+    let width = 101;
+    let mut engine = Engine::new(sheet(true));
+    for style in [Style::Line, Style::Tone, Style::Ramp] {
+        let options = Options { style, stability: 0.5, ..Options::default() };
+        for seed in 1..=5 {
+            engine.convert(&noise(width * HEIGHT * 3, seed), width, &options);
+            assert_eq!(engine.art().rows().count(), 3);
+            for row in engine.art().rows() {
+                let mut x = 0;
+                for placed in row {
+                    assert_eq!(placed.x, x);
+                    x += engine.sheet().glyphs()[placed.glyph as usize].advance as u32;
+                }
+                assert!(x as usize <= width);
+            }
+        }
+    }
+}
+
+#[test]
+fn never_leads_with_or_repeats_half_spaces() {
+    let width = 120;
+    let mut engine = Engine::new(sheet(true));
+    let options = Options { style: Style::Tone, stability: 0.5, ..Options::default() };
+    let mut spaces = 0;
+    for seed in 1..=30 {
+        let sparse: Vec<u8> =
+            noise(width * HEIGHT * 2, seed).iter().map(|&v| if v < 60 { 0 } else { 255 }).collect();
+        engine.convert(&sparse, width, &options);
+        for line in engine.text().lines() {
+            assert!(!line.starts_with(' ') && !line.contains("  "), "{line:?}");
+            spaces += line.matches(' ').count();
+        }
+    }
+    assert!(spaces > 0, "半角スペースが一度も使われず、決まりを確かめられていない");
+}
+
+#[test]
+fn blank_picture_becomes_empty_rows() {
+    let mut engine = Engine::new(sheet(true));
+    for style in [Style::Line, Style::Tone] {
+        engine.convert(&[255; 64 * HEIGHT * 2], 64, &Options { style, ..Options::default() });
+        assert_eq!(engine.text(), "\n\n");
+    }
+}
+
+#[test]
+fn accepts_pictures_smaller_than_a_glyph() {
+    let mut engine = Engine::new(sheet(true));
+    for style in [Style::Line, Style::Tone, Style::Ramp] {
+        let options = Options { style, ..Options::default() };
+        assert_eq!(engine.convert(&[], 0, &options).rows().count(), 0);
+        assert_eq!(engine.convert(&[0; 10 * (HEIGHT - 1)], 10, &options).rows().count(), 0);
+        for width in 1..4 {
+            assert_eq!(engine.convert(&vec![0; width * HEIGHT], width, &options).rows().count(), 1);
+        }
+    }
+}
+
+#[test]
+fn stability_keeps_glyphs_under_noise_but_follows_a_new_picture() {
+    let width = 160;
+    let picture = |offset: usize| -> Vec<u8> {
+        (0..width * HEIGHT * 2)
+            .map(|i| if (i % width + i / width + offset) % 23 < 2 { 40 } else { 220 })
+            .collect()
+    };
+    let options = Options { style: Style::Tone, stability: 0.5, ..Options::default() };
+    let mut engine = Engine::new(sheet(true));
+    let first = engine.convert(&picture(0), width, &options).placed().to_vec();
+    let shaken: Vec<u8> =
+        picture(0).iter().zip(noise(width * HEIGHT * 2, 7)).map(|(p, n)| p + n % 5).collect();
+    assert_eq!(engine.convert(&shaken, width, &options).placed(), first);
+
+    let moved = engine.convert(&picture(11), width, &options).placed().to_vec();
+    let mut fresh = Engine::new(sheet(true));
+    fresh.convert(&picture(11), width, &options);
+    assert_ne!(moved, first);
+    // 加点のために絵から離れても、損は「残した文字の数 × 加点」を超えない。
+    let kept = moved.iter().filter(|placed| first.contains(placed)).count();
+    let loss = total(&fresh, fresh.art(), width) - total(&fresh, engine.art(), width);
+    assert!(loss <= kept as f32 * options.stability + 0.5, "{loss} / {kept}文字");
+}
+
+fn total(engine: &Engine, art: &Art, width: usize) -> f32 {
+    let strips = engine.target().chunks_exact(width * HEIGHT);
+    art.rows()
+        .zip(strips)
+        .flat_map(|(row, strip)| row.iter().map(move |placed| (placed, strip)))
+        .map(|(p, strip)| gain(engine.sheet(), p.glyph as usize, strip, width, p.x as usize))
+        .sum()
+}
+
+#[test]
+fn candidates_put_the_matching_glyph_first() {
+    let sheet_for_picture = sheet(true);
+    let slash = sheet_for_picture.glyphs().iter().position(|glyph| glyph.ch == '/').unwrap();
+    let mut picture = vec![255u8; 40 * HEIGHT];
+    for (i, value) in sheet_for_picture.coverage(slash).iter().enumerate() {
+        picture[i / 7 * 40 + 16 + i % 7] -= value;
+    }
+    let mut engine = Engine::new(sheet(true));
+    engine.convert(&picture, 40, &Options { style: Style::Tone, ..Options::default() });
+    let best = engine.candidates(0, 16, 3);
+    assert_eq!(best[0].0 as usize, slash);
+    assert!(best[0].1 > best[1].1);
+    assert!(engine.candidates(1, 0, 3).is_empty());
+    assert!(engine.candidates(0, 40, 3).is_empty());
+    let at_the_edge = engine.candidates(0, 35, 99);
+    assert!(!at_the_edge.is_empty());
+    let widest = at_the_edge.iter().map(|&(i, _)| engine.sheet().glyphs()[i as usize].advance);
+    assert!(widest.max() <= Some(5));
+
+    engine.convert(&[], 40, &Options::default());
+    assert!(engine.target().is_empty());
+    assert!(engine.candidates(0, 16, 3).is_empty());
+}
+
+#[test]
+fn rejects_broken_sheets() {
+    let glyph = |ch, advance| Glyph { ch, advance };
+    let error =
+        |height, glyphs: Vec<Glyph>, bytes| Sheet::new(height, glyphs, &vec![0; bytes]).err();
+    assert_eq!(error(8, vec![glyph('a', 4)], 32), Some(SheetError::NoSpace));
+    assert_eq!(error(0, vec![glyph(' ', 4)], 0), Some(SheetError::BadHeight));
+    assert_eq!(error(8, vec![glyph(' ', 0)], 0), Some(SheetError::BadAdvance(' ')));
+    assert_eq!(
+        error(8, vec![glyph(' ', 4)], 31),
+        Some(SheetError::CoverageLength { expected: 32, actual: 31 })
+    );
+}
+
+#[test]
+fn transparent_pixels_count_as_white_paper() {
+    let mut luma = Vec::new();
+    luma_from_rgba(&[0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 128], &mut luma);
+    assert_eq!(luma, [255, 0, 255, 127]);
+}
+
+fn band_and_line(width: usize, rows: usize) -> Vec<u8> {
+    let line = width * 3 / 4;
+    (0..width * rows * HEIGHT)
+        .map(|i| match i % width {
+            x if x < width / 4 => 150,
+            x if x == line => 0,
+            _ => 255,
+        })
+        .collect()
+}
+
+fn ink_in_columns(engine: &Engine, width: usize, columns: std::ops::Range<usize>) -> f32 {
+    engine.target().chunks_exact(width).flat_map(|line| &line[columns.clone()]).sum()
+}
+
+#[test]
+fn line_style_traces_edges_and_tone_style_keeps_shade() {
+    let width = 80;
+    let picture = band_and_line(width, 3);
+    let mut engine = Engine::new(sheet(true));
+    engine.convert(&picture, width, &Options::default());
+    assert!(ink_in_columns(&engine, width, 57..64) > 10.0, "細い線が残っていない");
+    assert!(ink_in_columns(&engine, width, 14..24) > 10.0, "帯の境目が線になっていない");
+    assert!(ink_in_columns(&engine, width, 2..10) < 0.1, "帯の内側に線がある");
+
+    engine.convert(&picture, width, &Options { style: Style::Tone, ..Options::default() });
+    assert!(ink_in_columns(&engine, width, 2..10) > 10.0, "帯の濃さが残っていない");
+    assert!(ink_in_columns(&engine, width, 30..50) < 0.1, "白い所が汚れている");
+}
+
+#[test]
+fn detail_adds_weaker_lines() {
+    let width = 120;
+    let picture: Vec<u8> = (0..width * HEIGHT * 4)
+        .map(|i| 250 - if i % width % 12 == 6 { (i % width) as u8 } else { 0 })
+        .collect();
+    let mut engine = Engine::new(sheet(true));
+    let mut ink = |detail| {
+        engine.convert(&picture, width, &Options { detail, ..Options::default() });
+        engine.target().iter().sum::<f32>()
+    };
+    let (few, many) = (ink(0.4), ink(1.0));
+    assert!(few > 1.0 && many > few * 2.0, "{few} / {many}");
+}
+
+#[test]
+fn invert_swaps_paper_and_ink() {
+    let width = 40;
+    let picture = band_and_line(width, 2);
+    let negative: Vec<u8> = picture.iter().map(|value| 255 - value).collect();
+    for style in [Style::Line, Style::Tone, Style::Ramp] {
+        let options = Options { style, ..Options::default() };
+        let mut engine = Engine::new(sheet(true));
+        let expected = engine.convert(&picture, width, &options).placed().to_vec();
+        let options = Options { invert: true, ..options };
+        assert_eq!(engine.convert(&negative, width, &options).placed(), expected, "{style:?}");
+    }
+}
+
+#[test]
+fn a_picture_of_another_width_starts_over() {
+    let options = Options { style: Style::Tone, stability: 100.0, ..Options::default() };
+    let mut engine = Engine::new(sheet(true));
+    engine.convert(&band_and_line(80, 2), 80, &options);
+    let after = engine.convert(&band_and_line(60, 2), 60, &options).placed().to_vec();
+    let mut fresh = Engine::new(sheet(true));
+    assert_eq!(fresh.convert(&band_and_line(60, 2), 60, &options).placed(), after);
+}

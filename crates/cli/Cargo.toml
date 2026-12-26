@@ -1,0 +1,15 @@
+[package]
+name = "kumiji-cli"
+version.workspace = true
+edition.workspace = true
+license = "(MIT OR Apache-2.0) AND IPA"
+repository.workspace = true
+
+[[bin]]
+name = "kumiji"
+path = "src/main.rs"
+
+[dependencies]
+kumiji = { path = "../core" }
+ab_glyph = "0.2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
