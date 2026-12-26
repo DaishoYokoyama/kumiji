@@ -8,8 +8,9 @@ const SPREAD: f32 = 0.35;
 const PER_GLYPH: f32 = 1e-3;
 /// 絵の二乗和のうち、これから先の文字で点数に変えられる割合の見込み。
 const GAIN: f32 = 0.8;
-/// 位置を飛ばすときの余裕。
 const MARGIN: f32 = 0.3;
+/// これより文字の組が少ないと、位置を飛ばしたときに点数が大きく下がる。
+const FEWEST_BLOCKS: usize = 16;
 /// `tests/engine.rs` と `examples/optimality.rs` にも同じ値がある。
 const PER_MARK: f32 = 0.4;
 
@@ -31,14 +32,17 @@ pub struct Solver {
     /// [`Block`] ごとの、いちばん合う文字の点数の見込み。
     hopes: Vec<[f32; LANES]>,
     mark_cost: f32,
+    margin: f32,
 }
 
 impl Solver {
     pub fn new(sheet: &Sheet) -> Self {
         let find = |ch| sheet.glyphs().iter().position(|glyph| glyph.ch == ch);
         let lone_space = find('\u{3000}').and(find(' '));
+        let basis = Basis::new(sheet, lone_space);
+        let margin = if basis.blocks.len() < FEWEST_BLOCKS { f32::INFINITY } else { MARGIN };
         Self {
-            basis: Basis::new(sheet, lone_space),
+            basis,
             lone_space,
             columns: Vec::new(),
             joined: Vec::new(),
@@ -49,6 +53,7 @@ impl Solver {
             from: Vec::new(),
             hopes: Vec::new(),
             mark_cost: PER_MARK,
+            margin,
         }
     }
 
@@ -73,7 +78,7 @@ impl Solver {
         out: &mut Vec<Placed>,
     ) {
         self.project_columns(strip, width);
-        let mark_cost = self.mark_cost;
+        let (mark_cost, margin) = (self.mark_cost, self.margin);
         let Self { basis, lone_space, joined, unit, filled, seen, best, from, hopes, .. } = self;
         let widest = basis.classes.last().map_or(0, |class| class.advance);
         let reach = basis.horizontal.len() * 4;
@@ -93,7 +98,7 @@ impl Solver {
             if base == f32::NEG_INFINITY {
                 continue;
             }
-            let reached = base + MARGIN - GAIN * seen[x];
+            let reached = base + margin - GAIN * seen[x];
             let mut ahead = best[x + 1..].iter().zip(&seen[x + 1..]).take(widest);
             if ahead.any(|(best, seen)| larger(best[0], best[1]) - GAIN * seen > reached) {
                 continue;
@@ -521,13 +526,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn skipping_glyphs_hardly_loses_points() {
+    /// 総当たりの最高点に対する、エンジンの並びの点数の割合。
+    fn share_of_highest(margin: f32) -> f32 {
         let mut random = Random(1);
         let (mut all, mut kept) = (0.0, 0.0);
         for _ in 0..40 {
             let sheet = sheet(&mut random);
             let mut solver = Solver::new(&sheet);
+            solver.margin = margin;
             let mut previous = Vec::new();
             for _ in 0..12 {
                 let width = 1 + random.below(120) as usize;
@@ -556,6 +562,18 @@ mod tests {
                 previous = row;
             }
         }
-        assert!(kept > all * 0.97, "{kept} / {all}");
+        kept / all
+    }
+
+    #[test]
+    fn skipping_glyphs_hardly_loses_points() {
+        let share = share_of_highest(f32::INFINITY);
+        assert!(share > 0.995, "{share}");
+    }
+
+    #[test]
+    fn skipping_positions_loses_few_points() {
+        let share = share_of_highest(MARGIN);
+        assert!(share > 0.97, "{share}");
     }
 }
