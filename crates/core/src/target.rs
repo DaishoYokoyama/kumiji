@@ -36,25 +36,31 @@ impl Target {
         self.ink.clear();
         self.ink.extend(luma.iter().map(|&value| (value ^ flip) as f32 * (1.0 / 255.0)));
 
+        let ink = options.ink;
         match options.style {
             Style::Line => {
-                let lines = self.lines.trace(&self.ink, width, options.detail, settle);
-                (self.ink.iter_mut().zip(lines)).for_each(|(ink, line)| *ink = line * LINE_INK);
+                let lines = self.lines.trace(&self.ink, width, options, settle);
+                (self.ink.iter_mut().zip(lines)).for_each(|(to, line)| *to = line * LINE_INK * ink);
             }
             Style::Tone => {
-                let lines = self.lines.trace(&self.ink, width, options.detail, settle);
-                stretch_contrast(&mut self.ink, luma, options.invert);
-                (self.ink.iter_mut().zip(lines))
-                    .for_each(|(ink, line)| *ink = *ink * densest_ink + line * LINE_INK * 0.5);
+                let lines = self.lines.trace(&self.ink, width, options, settle);
+                let tones = tones(contrast_range(luma), options).map(|tone| tone * densest_ink);
+                let weight = LINE_INK * 0.5 * options.outline;
+                (self.ink.iter_mut().zip(luma).zip(lines)).for_each(|((to, &value), line)| {
+                    *to = (tones[value as usize] + line * weight) * ink;
+                });
             }
-            Style::Ramp => self.ink.iter_mut().for_each(|ink| *ink *= densest_ink),
+            Style::Ramp => {
+                let tones = tones([0.0, 1.0], options).map(|tone| tone * densest_ink * ink);
+                (self.ink.iter_mut().zip(luma))
+                    .for_each(|(to, &value)| *to = tones[value as usize]);
+            }
         }
         blur(&self.ink, width, &gaussian(MATCH_SIGMA), false, &mut self.map);
     }
 }
 
-fn stretch_contrast(ink: &mut [f32], luma: &[u8], invert: bool) {
-    const MOST: f32 = 3.0;
+fn contrast_range(luma: &[u8]) -> [f32; 2] {
     let mut histogram = [0usize; 256];
     luma.iter().for_each(|&value| histogram[value as usize] += 1);
     let edge = |values: &mut dyn Iterator<Item = usize>| -> f32 {
@@ -67,8 +73,20 @@ fn stretch_contrast(ink: &mut [f32], luma: &[u8], invert: bool) {
         }
         0.0
     };
-    let (dark, bright) = (edge(&mut (0..256)), edge(&mut (0..256).rev()));
-    let least = if invert { dark } else { 1.0 - bright };
+    [edge(&mut (0..256)), edge(&mut (0..256).rev())]
+}
+
+fn tones([dark, bright]: [f32; 2], options: &Options) -> [f32; 256] {
+    const MOST: f32 = 3.0;
     let gain = MOST.min(1.0 / (bright - dark).max(1e-3));
-    ink.iter_mut().for_each(|ink| *ink = ((*ink - least) * gain).clamp(0.0, 1.0));
+    let gamma = (-options.brightness).exp2();
+    std::array::from_fn(|value| {
+        let value = value as f32 / 255.0;
+        let light =
+            if options.invert { (value - dark) * gain } else { 1.0 - (bright - value) * gain };
+        let light = light.clamp(0.0, 1.0);
+        let light = (light + (light - 0.5) * (options.contrast - 1.0)).clamp(0.0, 1.0);
+        let light = light.powf(gamma);
+        if options.invert { light } else { 1.0 - light }
+    })
 }

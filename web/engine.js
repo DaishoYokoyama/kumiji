@@ -5,6 +5,23 @@
 
 export const STYLES = { line: 0, tone: 1, ramp: 2 };
 
+export const DEFAULTS = {
+  style: "line",
+  detail: 0.5,
+  prune: 1,
+  outline: 1,
+  brightness: 0,
+  contrast: 1,
+  ink: 1,
+  whitespace: 1,
+  stability: 0,
+  invert: false,
+};
+
+const LEVELS = [
+  "detail", "prune", "outline", "brightness", "contrast", "ink", "whitespace", "stability",
+];
+
 export class AaEngine {
   #wasm;
   #session;
@@ -44,10 +61,14 @@ export class AaEngine {
     return new Uint8ClampedArray(this.#wasm.memory.buffer, pointer, width * height * 4);
   }
 
-  convert({ style = "line", detail = 0.5, stability = 0, invert = false } = {}) {
+  convert(options = {}) {
     const wasm = this.#wasm;
     const session = this.#session;
-    const count = wasm.session_convert(session, STYLES[style], detail, stability, invert);
+    const pick = (name) => options[name] ?? DEFAULTS[name];
+    new Float32Array(wasm.memory.buffer, wasm.session_levels(session), LEVELS.length).set(
+      LEVELS.map(pick),
+    );
+    const count = wasm.session_convert(session, STYLES[pick("style")], pick("invert"));
     return {
       placed: new Uint32Array(wasm.memory.buffer, wasm.session_placed(session), count * 2),
       rowEnds: new Uint32Array(

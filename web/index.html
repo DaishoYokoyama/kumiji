@@ -19,15 +19,19 @@ p{margin:0}
 #stage{border:1px solid var(--line);background:#fff;display:grid;place-items:center;overflow:hidden;touch-action:manipulation}
 #stage.dark{background:#000}
 #stage.over{outline:3px solid var(--ink)}
-#paper{display:block;max-width:100%;cursor:crosshair}
+#paper{display:block;max-width:100%;max-height:78vh;max-height:78svh;cursor:crosshair}
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 button,.pick{font:inherit;font-size:15px;min-height:44px;padding:8px 14px;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:4px;cursor:pointer;display:inline-flex;align-items:center}
 button[aria-pressed=true],.main{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 button:focus-visible,.pick:focus-within,input:focus-visible{outline:3px solid var(--soft);outline-offset:2px}
 .pick input{position:absolute;opacity:0;width:1px;height:1px}
 .group{display:grid;gap:6px}
-.group>span,label.slide span{font-size:14px;color:var(--soft)}
-label.slide{display:grid;gap:2px}
+.group>span,.group>label,label.slide span{font-size:14px;color:var(--soft)}
+label.slide{display:grid}
+label.slide span{display:flex;justify-content:space-between}
+output{font-variant-numeric:tabular-nums;color:var(--ink)}
+#levels{display:grid;gap:4px}
+input[type=text]{font:inherit;font-size:16px;width:100%;min-height:44px;padding:8px 12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:4px}
 input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--ink)}
 .panel{border-top:1px solid var(--line);padding-top:16px}
 #meter{display:grid;gap:6px;margin:0}
@@ -41,8 +45,10 @@ input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--ink)}
 #choices b{font:28px/1.2 "AA Lattice Gothic",sans-serif}
 #choices li.chosen b{outline:2px solid var(--ink)}
 #choices span:last-child{text-align:right;font-variant-numeric:tabular-nums}
+@media(max-width:899px){main{display:flex;flex-direction:column}main .left,main .right{display:contents}#top{position:sticky;top:0;z-index:1;background:var(--bg);padding-bottom:8px}#paper{max-height:50vh;max-height:50svh}}
 @media(min-width:900px){main{grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);align-items:start}header,#credit{grid-column:1/-1}.left{position:sticky;top:16px}}
 .left,.right{display:grid;gap:16px}
+#top{display:grid;gap:8px}
 </style>
 </head>
 <body>
@@ -52,8 +58,10 @@ input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--ink)}
 <p class="soft">入れたファイルは端末の中だけで処理し、どこにも送りません。</p>
 </header>
 <div class="left">
+<div id="top">
 <div id="stage"><canvas id="paper" width="640" height="640" role="img" aria-label="変換したアスキーアート"></canvas></div>
 <p id="status" class="soft" role="status">準備しています…</p>
+</div>
 <div class="row">
 <label class="pick main"><input type="file" id="file" accept="image/*,video/*">画像か動画を入れる</label>
 <button type="button" id="pause" aria-pressed="false">止める</button>
@@ -77,12 +85,22 @@ input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--ink)}
 <button type="button" id="view-target" data-value="target">文字に写す絵</button>
 <button type="button" id="view-source" data-value="source">元の絵</button>
 </div></div>
-<label class="slide" for="rows"><span>行数 <output id="rows-out"></output></span><input type="range" id="rows" min="10" max="60" value="30"></label>
-<label class="slide" for="detail"><span>線の量 <output id="detail-out"></output></span><input type="range" id="detail" min="0" max="100" value="50"></label>
+<section class="panel"><h2>調整</h2>
+<div id="levels"></div>
 <div class="row">
-<button type="button" id="steady" aria-pressed="true">ちらつきを抑える</button>
 <button type="button" id="dark" aria-pressed="false">黒い背景</button>
+<button type="button" id="reset">つまみを元に戻す</button>
+<button type="button" id="copy-options">設定をコピー</button>
+</div></section>
+<section class="panel group"><h2>使う文字</h2><div class="row" id="charsets">
+<button type="button" id="chars-all" data-value="all">すべて</button>
+<button type="button" id="chars-mark" data-value="mark">記号</button>
+<button type="button" id="chars-kana" data-value="kana">かな</button>
+<button type="button" id="chars-kanji" data-value="kanji">漢字</button>
+<button type="button" id="chars-latin" data-value="latin">英字と半角記号</button>
 </div>
+<label for="chars">好きな文字だけで描く</label><input type="text" id="chars" placeholder="例：ねこ／＼" autocomplete="off" spellcheck="false" aria-describedby="chars-note">
+<p id="chars-note" class="soft" role="status"></p></section>
 <section class="panel"><h2>1フレームの処理時間</h2><dl id="meter"></dl><p class="soft" id="rate"></p></section>
 <section class="panel"><h2>文字の選ばれ方</h2><p class="soft" id="why">AAの文字を押すと、その位置の候補と点数が出ます。</p><ol id="choices"></ol></section>
 </div>

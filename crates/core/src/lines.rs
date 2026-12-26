@@ -1,3 +1,4 @@
+use crate::Options;
 use crate::filter::{blur, gaussian};
 
 const LINE_SIGMA: f32 = 1.4;
@@ -38,9 +39,9 @@ struct Stroke {
 }
 
 impl Lines {
-    /// 線の強さを0〜1で返す。`detail` が大きいほど弱い線も残す。
+    /// 線の強さを0〜1で返す。
     /// `settle` が true なら、前回とほとんど変わらない場所のノイズをならす。
-    pub fn trace(&mut self, ink: &[f32], width: usize, detail: f32, settle: bool) -> &[f32] {
+    pub fn trace(&mut self, ink: &[f32], width: usize, options: &Options, settle: bool) -> &[f32] {
         self.respond(ink, width);
         let settle = settle && (self.settled_width, self.settled.len()) == (width, ink.len());
         if settle {
@@ -50,9 +51,9 @@ impl Lines {
             self.settled_width = width;
         }
         self.thin(width);
-        let threshold = self.threshold(ink.len(), detail);
+        let threshold = self.threshold(ink.len(), options.detail);
         self.connect(width, threshold);
-        self.keep_long(width, threshold);
+        self.keep_long(width, threshold, options.prune);
         &self.map
     }
 
@@ -129,7 +130,7 @@ impl Lines {
         for peak in &self.peaks {
             histogram[((peak.strength * SCALE) as usize).min(BINS - 1)] += 1;
         }
-        let budget = pixels as f32 * (0.0085 + 0.06 * detail.clamp(0.0, 1.0).powi(2));
+        let budget = pixels as f32 * (0.0085 + 0.06 * detail.powi(2));
         let mut passed = 0;
         for (bin, count) in histogram.iter().enumerate().rev() {
             passed += count;
@@ -177,7 +178,7 @@ impl Lines {
         }
     }
 
-    fn keep_long(&mut self, width: usize, threshold: f32) {
+    fn keep_long(&mut self, width: usize, threshold: f32, prune: f32) {
         const LENGTH: f32 = 20.0;
         const CROWD_LENGTH: f32 = 450.0;
         const CLEAR: f32 = 2.5;
@@ -203,7 +204,8 @@ impl Lines {
                 .map(|length| (length + 1) as f32);
             let ratio = stroke.strength / (stroke.count * threshold);
             let needed = (LENGTH / ratio + CROWD_LENGTH * stroke.crowd / stroke.count)
-                * (CLEAR / ratio).min(1.0);
+                * (CLEAR / ratio).min(1.0)
+                * prune;
             let long = ((across.hypot(down) / needed - 0.6) * (1.0 / 1.4)).clamp(0.0, 1.0);
             let strong = (peak.strength * (4.0 / threshold) - 2.0).clamp(0.0, 1.0);
             self.map[peak.y as usize * width + peak.x as usize] = long * strong;

@@ -1,9 +1,29 @@
-import { AaEngine, sheetFromFont } from "./engine.js";
+import { AaEngine, DEFAULTS, sheetFromFont } from "./engine.js";
 import * as scenes from "./scenes.js";
 
 const FONT = "AA Lattice Gothic";
 const LINE_HEIGHT = 16;
 const WIDEST = 1920;
+const START = { ...DEFAULTS, rows: 30, stability: 0.3 };
+const LEVELS = {
+  rows: { label: "行数", min: 10, max: 60, step: 1 },
+  detail: { label: "線の量", min: 0, max: 1, styles: ["line", "tone"] },
+  prune: { label: "短い線を落とす強さ", min: 0, max: 4, styles: ["line", "tone"] },
+  outline: { label: "重ねる線の濃さ", min: 0, max: 4, styles: ["tone"] },
+  brightness: { label: "明るさ", min: -1, max: 1, styles: ["tone", "ramp"] },
+  contrast: { label: "明暗の差", min: 0, max: 4, styles: ["tone", "ramp"] },
+  ink: { label: "文字の濃さ", min: 0.3, max: 2.5 },
+  whitespace: { label: "余白の多さ", min: 0, max: 6, styles: ["line", "tone"] },
+  stability: { label: "ちらつきを抑える強さ", min: 0, max: 1, styles: ["line", "tone"], live: true },
+};
+const CHARSETS = {
+  all: /./u,
+  mark: /[^\p{L}\p{N}]/u,
+  kana: /[\p{sc=Hira}\p{sc=Kana}ﾞﾟー]/u,
+  kanji: /\p{sc=Han}/u,
+  latin: /[!-~]/,
+};
+const BLANKS = [" ", "\u3000"];
 const STEPS = { read: "絵の読み出し", pass: "wasmへ渡す", pick: "文字を選ぶ", show: "画面に描く" };
 
 const $ = (id) => document.getElementById(id);
@@ -11,8 +31,10 @@ const paper = $("paper");
 const stage = $("stage");
 const work = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
 const layer = document.createElement("canvas").getContext("2d");
-const settings = { style: "line", view: "aa", steady: true, dark: false, paused: false };
+const settings = { style: "line", view: "aa", dark: false, paused: false };
 
+let instance;
+let charset;
 let engine;
 let baseline;
 let source;
@@ -34,27 +56,40 @@ async function bytes(path) {
 }
 
 async function start() {
-  const [wasm, font, charset] = await Promise.all([
+  const [wasm, font, glyphs] = await Promise.all([
     bytes("./kumiji.wasm"),
     bytes("./aa-lattice-gothic.woff2"),
     bytes("./glyphs.txt"),
   ]);
   const face = new FontFace(FONT, font);
   document.fonts.add(await face.load());
-  const { instance } = await WebAssembly.instantiate(wasm, {});
-  const chars = [...new TextDecoder().decode(charset)].filter((ch) => ch !== "\n");
-  const sheet = sheetFromFont(
-    document.createElement("canvas").getContext("2d", { willReadFrequently: true }),
-    `${LINE_HEIGHT}px "${FONT}"`,
-    LINE_HEIGHT,
-    chars,
-  );
-  engine = AaEngine.create(instance, sheet);
-  baseline = sheet.baseline;
+  ({ instance } = await WebAssembly.instantiate(wasm, {}));
+  charset = [...new TextDecoder().decode(glyphs)].filter((ch) => ch !== "\n");
+  useChars(charset);
   $("meter").replaceChildren(...Object.values(STEPS).concat("合計").map(meterRow));
   bind();
   await open(() => scenes.cat(), "動く線画", "cat");
   requestAnimationFrame(tick);
+}
+
+function useChars(chars) {
+  const font = `${LINE_HEIGHT}px "${FONT}"`;
+  const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  context.font = font;
+  // 1行を1つの文字列として描くので、送り幅に端数がある文字を使うと後ろの文字がずれる。
+  const aligned = [...new Set(chars)].filter((ch) => {
+    const { width } = context.measureText(ch);
+    return !BLANKS.includes(ch) && Math.abs(width - Math.round(width)) < 0.01;
+  });
+  const sheet = sheetFromFont(context, font, LINE_HEIGHT, [...BLANKS, ...aligned]);
+  const used = sheet.glyphs.map(({ ch }) => ch).filter((ch) => !BLANKS.includes(ch));
+  if (!used.length) return used;
+  engine?.free();
+  engine = AaEngine.create(instance, sheet);
+  baseline = sheet.baseline;
+  samples = [];
+  dirty = true;
+  return used;
 }
 
 function meterRow(name) {
@@ -85,6 +120,7 @@ async function open(make, name, scene) {
   source?.close?.();
   source = next;
   press("scenes", scene);
+  showLevels();
   videoFrames = { shown: 0, converted: 0, waiting: false };
   clock = 0;
   if (next.video) {
@@ -135,7 +171,7 @@ function tick(now) {
 function convert() {
   const rows = Math.max(
     1,
-    Math.min(Number($("rows").value), Math.floor(WIDEST / source.aspect / LINE_HEIGHT)),
+    Math.min(level("rows"), Math.floor(WIDEST / source.aspect / LINE_HEIGHT)),
   );
   const height = rows * LINE_HEIGHT;
   const width = Math.min(WIDEST, Math.max(1, Math.round(height * source.aspect)));
@@ -150,15 +186,16 @@ function convert() {
   marks.push(performance.now());
   engine.input(width, height).set(data);
   marks.push(performance.now());
-  const { style } = settings;
-  const converted = engine.convert({
-    style,
-    detail: Number($("detail").value) / 100,
-    stability: settings.steady && source.live ? 0.3 : 0,
-    invert: settings.dark && style !== "line",
-  });
+  const converted = engine.convert(options());
   marks.push(performance.now());
-  result = { placed: converted.placed.slice(), rowEnds: converted.rowEnds.slice(), width, height };
+  result = {
+    engine,
+    lines: engine.lines(converted),
+    placed: converted.placed.slice(),
+    rowEnds: converted.rowEnds.slice(),
+    width,
+    height,
+  };
   show();
   marks.push(performance.now());
 
@@ -170,9 +207,29 @@ function convert() {
   if (!watched || samples.length === 1 || ++conversions % 15 === 0) report();
 }
 
+const level = (name) => Number($(name).value);
+
+const applies = ({ styles, live }) =>
+  (!styles || styles.includes(settings.style)) && (!live || Boolean(source?.live));
+
+function options() {
+  const { style, dark } = settings;
+  const names = Object.keys(LEVELS).filter((name) => name in DEFAULTS && applies(LEVELS[name]));
+  return {
+    style,
+    ...Object.fromEntries(names.map((name) => [name, level(name)])),
+    invert: dark && style !== "line",
+  };
+}
+
+function showLevels() {
+  for (const name of Object.keys(LEVELS)) $(name).parentElement.hidden = !applies(LEVELS[name]);
+}
+
 function show() {
   const { width, height, placed, rowEnds } = result;
-  const shown = Math.min(stage.clientWidth, (innerHeight * 0.78 * width) / height);
+  const tallest = parseFloat(getComputedStyle(paper).maxHeight);
+  const shown = Math.min(stage.clientWidth, (tallest * width) / height);
   const scale = (shown * Math.min(devicePixelRatio || 1, 3)) / width;
   const [w, h] = [Math.round(width * scale), Math.round(height * scale)];
   if (paper.width !== w || paper.height !== h) {
@@ -212,7 +269,7 @@ function show() {
   context.font = `${LINE_HEIGHT * scale}px "${FONT}"`;
   context.fontKerning = "none";
   context.textRendering = "geometricPrecision";
-  engine.lines(result).forEach((line, row) => {
+  result.lines.forEach((line, row) => {
     context.fillText(line, 0, (row * LINE_HEIGHT + baseline) * scale);
   });
 }
@@ -253,7 +310,8 @@ function report() {
 }
 
 function explain(event) {
-  if (!result || settings.style === "ramp") {
+  if (result?.engine !== engine) return;
+  if (settings.style === "ramp") {
     $("why").textContent = "「明るさだけ」では、マスの平均の濃さしか見ていません。";
     $("choices").replaceChildren();
     return;
@@ -277,11 +335,11 @@ function explain(event) {
   const chosen = engine.chars[result.placed[index * 2]];
   const list = engine.candidates(row, result.placed[index * 2 + 1], 6);
   const top = list[0];
-  const name = (ch) => ({ " ": "半角スペース", "\u3000": "全角スペース" })[ch] ?? ch;
+  const spoken = (ch) => ({ " ": "半角スペース", "\u3000": "全角スペース" })[ch] ?? ch;
   $("why").textContent =
     top.ch === chosen
-      ? `${row + 1}行目のこの位置では「${name(chosen)}」が1位で、行全体でもこれが選ばれました。`
-      : `この位置だけなら「${name(top.ch)}」が1位ですが、行全体の合計では「${name(chosen)}」を使う並びが選ばれました。`;
+      ? `${row + 1}行目のこの位置では「${spoken(chosen)}」が1位で、行全体でもこれが選ばれました。`
+      : `この位置だけなら「${spoken(top.ch)}」が1位ですが、行全体の合計では「${spoken(chosen)}」を使う並びが選ばれました。`;
   const best = Math.max(top.score, 0.01);
   $("choices").replaceChildren(
     ...list.map(({ ch, score }) => {
@@ -348,6 +406,24 @@ function openFile(file) {
   }, file.name);
 }
 
+function slider([name, { label, min, max, step = 0.05 }]) {
+  const [row, text, value, input] = ["label", "span", "output", "input"].map((tag) =>
+    document.createElement(tag),
+  );
+  row.className = "slide";
+  Object.assign(input, { type: "range", id: name, min, max, step, value: START[name] });
+  const update = () => {
+    value.textContent = input.value;
+    samples = [];
+    dirty = true;
+  };
+  input.addEventListener("input", update);
+  update();
+  text.append(label, value);
+  row.append(text, input);
+  return row;
+}
+
 function press(group, value) {
   for (const button of $(group).children) {
     button.setAttribute("aria-pressed", button.dataset.value === value);
@@ -362,6 +438,7 @@ function bind() {
       if (!picked) return;
       press(group, picked);
       apply(picked, target.textContent);
+      samples = [];
       dirty = true;
     });
   };
@@ -371,35 +448,63 @@ function bind() {
     const make = () => (scene === "photo" ? scenes.picture(photoUrl) : scenes[scene]());
     open(make, target.textContent, scene);
   });
-  choose("styles", settings.style, (value) => (settings.style = value));
+  choose("styles", settings.style, (value) => {
+    settings.style = value;
+    showLevels();
+  });
   choose("views", settings.view, (value) => (settings.view = value));
-  for (const id of ["rows", "detail"]) {
-    const input = $(id);
-    const update = () => {
-      $(`${id}-out`).textContent = id === "rows" ? `${input.value}行` : `${input.value}%`;
-      samples = [];
-      dirty = true;
-    };
-    input.addEventListener("input", update);
-    update();
-  }
-  for (const id of ["steady", "dark"]) {
-    $(id).addEventListener("click", () => {
-      settings[id] = !settings[id];
-      $(id).setAttribute("aria-pressed", settings[id]);
-      stage.classList.toggle("dark", settings.dark);
-      dirty = true;
-    });
-  }
+  $("levels").replaceChildren(...Object.entries(LEVELS).map(slider));
+  $("reset").addEventListener("click", () => {
+    for (const name of Object.keys(LEVELS)) {
+      $(name).value = START[name];
+      $(name).dispatchEvent(new Event("input"));
+    }
+  });
+  choose("charsets", "all", (value) => {
+    $("chars").value = "";
+    $("chars-note").textContent = "";
+    useChars(charset.filter((ch) => CHARSETS[value].test(ch)));
+  });
+  $("chars").addEventListener("change", ({ target }) => {
+    const typed = [...target.value].filter((ch) => ch.trim());
+    const used = useChars(typed.length ? typed : charset);
+    if (!used.length) {
+      $("chars-note").textContent =
+        "その文字は幅が合わず、使えませんでした。全角の文字を試してください。";
+      return;
+    }
+    press("charsets", typed.length ? undefined : "all");
+    $("chars-note").textContent = typed.length
+      ? `使う文字は「${used.join("")}」です。絵が見えにくいときは、描き方の「濃淡と形」が向きます。`
+      : "";
+  });
+  $("dark").addEventListener("click", () => {
+    settings.dark = !settings.dark;
+    $("dark").setAttribute("aria-pressed", settings.dark);
+    stage.classList.toggle("dark", settings.dark);
+    dirty = true;
+  });
   $("pause").addEventListener("click", () => setPaused(!settings.paused));
-  $("copy").addEventListener("click", async () => {
+  const copy = async (text, done) => {
     try {
-      await navigator.clipboard.writeText(engine.lines(result).join("\n"));
-      say("コピーしました。このページと同じフォントで見たときに、いちばんきれいに並びます。");
+      await navigator.clipboard.writeText(text);
+      say(done);
     } catch (error) {
       say(`コピーできませんでした。${error.message}`);
     }
-  });
+  };
+  $("copy").addEventListener("click", () =>
+    copy(
+      result.lines.join("\n"),
+      "コピーしました。このページと同じフォントで見たときに、いちばんきれいに並びます。",
+    ),
+  );
+  $("copy-options").addEventListener("click", () =>
+    copy(
+      JSON.stringify(options(), null, 2),
+      "いまの設定をコピーしました。engine.convert にそのまま渡せます。",
+    ),
+  );
   $("file").addEventListener("change", ({ target }) => {
     openFile(target.files[0]);
     target.value = "";

@@ -2,7 +2,6 @@ use std::ops::Range;
 
 use crate::Sheet;
 use crate::filter::{add_scaled, blur, gaussian};
-use crate::solve::PER_MARK;
 use crate::target::MATCH_SIGMA;
 
 pub const VERTICAL_RANK: usize = 8;
@@ -30,8 +29,8 @@ pub struct Class {
 
 pub struct Block {
     pub glyphs: [u16; LANES],
-    /// 置くときの減点。形の二乗和に、空白でなければ [`PER_MARK`] を足したもの。
-    pub cost: [f32; LANES],
+    pub energy: [f32; LANES],
+    pub marks: [f32; LANES],
     pub coefficients: [[f32; LANES]; RANK],
     /// `[i]` は、`(i + 1) * STEP` 番目から後ろの係数の、二乗和の平方根。
     pub rest: [[f32; LANES]; STEPS],
@@ -117,7 +116,8 @@ impl Basis {
             for members in class.chunks(LANES) {
                 let mut block = Block {
                     glyphs: [0; LANES],
-                    cost: [f32::INFINITY; LANES],
+                    energy: [f32::INFINITY; LANES],
+                    marks: [0.0; LANES],
                     coefficients: [[0.0; LANES]; RANK],
                     rest: [[0.0; LANES]; STEPS],
                     smallest: members[0].energy.sqrt(),
@@ -125,8 +125,8 @@ impl Basis {
                 };
                 for (lane, shape) in members.iter().enumerate() {
                     block.glyphs[lane] = shape.glyph as u16;
-                    block.cost[lane] =
-                        shape.energy + if shape.energy > 0.0 { PER_MARK } else { 0.0 };
+                    block.energy[lane] = shape.energy;
+                    block.marks[lane] = (shape.energy > 0.0) as u32 as f32;
                     for (axis, row) in axes.iter().zip(&mut block.coefficients) {
                         // 組の平均どうしの積は2列ぶんの積の半分になるので、絵の側は2列の和で持つ。
                         row[lane] = dot(axis, &reduced[shape.glyph]);

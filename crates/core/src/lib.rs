@@ -28,20 +28,59 @@ pub enum Style {
     Ramp,
 }
 
+/// 変換の設定。範囲の外の値は、範囲の端の値として扱う。
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     pub style: Style,
     /// 線の拾いやすさ。0で強い輪郭だけ、1で細かい模様まで拾う。
     pub detail: f32,
+    /// 短い線の落としやすさ。混み合う場所ほど落ちやすい。0で落とさず、1が標準。
+    pub prune: f32,
+    /// [`Style::Tone`] で、濃淡に重ねる線の濃さ。0で重ねず、1が標準。
+    pub outline: f32,
+    /// 絵の明るさ。-1から1で、0が標準。[`Style::Line`] には効かない。
+    pub brightness: f32,
+    /// 明暗の差の倍率。0以上で、1が標準。[`Style::Line`] には効かない。
+    pub contrast: f32,
+    /// 写す絵の濃さの倍率。大きいほど画数の多い文字を選ぶ。0以上で、1が標準。
+    pub ink: f32,
+    /// 余白の残しやすさ。0で薄いところにも文字を置き、1が標準。[`Style::Ramp`] には効かない。
+    pub whitespace: f32,
     /// 前のフレームと同じ文字を同じ位置に置くことへの加点。0なら毎回独立に選ぶ。
     pub stability: f32,
     /// 暗い背景に明るい文字で表示するとき true。
     pub invert: bool,
 }
 
+impl Options {
+    fn in_range(self) -> Self {
+        Self {
+            detail: self.detail.clamp(0.0, 1.0),
+            prune: self.prune.max(0.0),
+            outline: self.outline.max(0.0),
+            brightness: self.brightness.clamp(-1.0, 1.0),
+            contrast: self.contrast.max(0.0),
+            ink: self.ink.max(0.0),
+            whitespace: self.whitespace.max(0.0),
+            ..self
+        }
+    }
+}
+
 impl Default for Options {
     fn default() -> Self {
-        Self { style: Style::Line, detail: 0.5, stability: 0.0, invert: false }
+        Self {
+            style: Style::Line,
+            detail: 0.5,
+            prune: 1.0,
+            outline: 1.0,
+            brightness: 0.0,
+            contrast: 1.0,
+            ink: 1.0,
+            whitespace: 1.0,
+            stability: 0.0,
+            invert: false,
+        }
     }
 }
 
@@ -113,6 +152,7 @@ impl Engine {
     /// 高さは [`Sheet::height`] の倍数に切り捨てる。大きさが前回と同じなら、
     /// `stability` のぶんだけ前回の結果を保つ。
     pub fn convert(&mut self, luma: &[u8], width: usize, options: &Options) -> &Art {
+        let options = &options.in_range();
         let row_height = self.sheet.height();
         let rows = luma.len().checked_div(width * row_height).unwrap_or(0);
         let height = rows * row_height;
@@ -126,6 +166,7 @@ impl Engine {
         let keep =
             options.stability > 0.0 && self.width == width && self.previous.row_ends.len() == rows;
         self.width = width;
+        self.solver.set_whitespace(options.whitespace);
 
         let ink = self.solver.basis().densest_ink();
         self.target.prepare(&luma[..width * height], width, options, ink, keep);

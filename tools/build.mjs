@@ -34,7 +34,7 @@ if (single > 0) {
     .replace(/const photoUrl = .*/, `const photoUrl = "data:image/jpeg;base64,${await read("astronaut.jpg", "base64")}";`);
   const script = [
     `const embedded = ${JSON.stringify(embedded)};`,
-    await scope("engine.js", "{ AaEngine, sheetFromFont }"),
+    await scope("engine.js", "{ AaEngine, DEFAULTS, sheetFromFont }"),
     await scope("scenes.js", "scenes"),
     demo,
   ].join("\n");

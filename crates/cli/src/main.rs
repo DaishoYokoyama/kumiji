@@ -5,7 +5,9 @@ use image::{GrayImage, imageops::FilterType};
 use kumiji::{Engine, Options, Style};
 use kumiji_cli::{HEIGHT, sheet};
 
-const USAGE: &str = "使い方: kumiji <画像> [--rows 40] [--style line|tone|ramp] [--detail 0.5] [--invert] [--png 出力.png] [--time]";
+const USAGE: &str = "\
+使い方: kumiji <画像> [--rows 40] [--style line|tone|ramp] [--invert] [--png 出力.png] [--time]
+調整: [--detail 0.5] [--prune 1] [--outline 1] [--brightness 0] [--contrast 1] [--ink 1] [--whitespace 1]";
 
 struct Args {
     input: String,
@@ -29,6 +31,12 @@ fn parse() -> Result<Args, Box<dyn Error>> {
         match arg.as_str() {
             "--rows" => parsed.rows = value()?.parse()?,
             "--detail" => parsed.options.detail = value()?.parse()?,
+            "--prune" => parsed.options.prune = value()?.parse()?,
+            "--outline" => parsed.options.outline = value()?.parse()?,
+            "--brightness" => parsed.options.brightness = value()?.parse()?,
+            "--contrast" => parsed.options.contrast = value()?.parse()?,
+            "--ink" => parsed.options.ink = value()?.parse()?,
+            "--whitespace" => parsed.options.whitespace = value()?.parse()?,
             "--style" => {
                 parsed.options.style = match value()?.as_str() {
                     "line" => Style::Line,

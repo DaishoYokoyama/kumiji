@@ -3,7 +3,7 @@ use crate::{Placed, Sheet};
 
 const PER_GLYPH: f32 = 1e-3;
 /// `tests/engine.rs` と `examples/optimality.rs` にも同じ値がある。
-pub const PER_MARK: f32 = 0.4;
+const PER_MARK: f32 = 0.4;
 
 pub struct Solver {
     basis: Basis,
@@ -14,6 +14,7 @@ pub struct Solver {
     /// 位置ごとの最良の点数。直前が半角スペースかどうかで2通り。
     best: Vec<[f32; 2]>,
     from: Vec<[(u16, u8); 2]>,
+    mark_cost: f32,
 }
 
 impl Solver {
@@ -27,7 +28,12 @@ impl Solver {
             filled: Vec::new(),
             best: Vec::new(),
             from: Vec::new(),
+            mark_cost: PER_MARK,
         }
+    }
+
+    pub fn set_whitespace(&mut self, whitespace: f32) {
+        self.mark_cost = PER_MARK * whitespace;
     }
 
     pub fn basis(&self) -> &Basis {
@@ -47,7 +53,8 @@ impl Solver {
         out: &mut Vec<Placed>,
     ) {
         self.project_columns(strip, width);
-        let Self { basis, lone_space, columns, filled, best, from } = self;
+        let mark_cost = self.mark_cost;
+        let Self { basis, lone_space, columns, filled, best, from, .. } = self;
         let reach = basis.horizontal.len() / VERTICAL_RANK * 2;
 
         best.clear();
@@ -86,7 +93,8 @@ impl Solver {
                         from[end][1] = (glyph as u16, 0);
                     }
                 } else {
-                    let total = base + basis.score(glyph, &sketch) - PER_GLYPH + stability;
+                    let total =
+                        base + basis.score(glyph, &sketch, mark_cost) - PER_GLYPH + stability;
                     if total > best[end][0] {
                         best[end][0] = total;
                         from[end][0] = (glyph as u16, state);
@@ -102,10 +110,10 @@ impl Solver {
                 let floor = best[end][0] - base + PER_GLYPH;
                 let blocks = &basis.blocks[class.blocks.clone()];
                 let found = if blank {
-                    let lightest = -blocks[0].cost[0];
+                    let lightest = -blocks[0].costs(mark_cost)[0];
                     (lightest > floor).then_some((lightest, blocks[0].glyphs[0]))
                 } else {
-                    best_glyph(blocks, &sketch, floor)
+                    best_glyph(blocks, &sketch, mark_cost, floor)
                 };
                 if let Some((score, glyph)) = found {
                     best[end][0] = base + score - PER_GLYPH;
@@ -143,7 +151,9 @@ impl Solver {
         self.project_columns(strip, width);
         let sketch = Sketch::new(self.basis.features(&self.columns[x..]));
         let mut scored: Vec<(u32, f32)> = (self.basis.blocks.iter())
-            .filter_map(|block| Some((block, block.scores(&sketch, f32::NEG_INFINITY)?)))
+            .filter_map(|block| {
+                Some((block, block.scores(&sketch, self.mark_cost, f32::NEG_INFINITY)?))
+            })
             .flat_map(|(block, scores)| block.glyphs.into_iter().zip(scores))
             .filter(|(_, score)| score.is_finite())
             .filter(|&(glyph, _)| x + sheet.glyphs()[glyph as usize].advance as usize <= width)
@@ -201,14 +211,14 @@ impl Basis {
         features
     }
 
-    fn score(&self, glyph: usize, sketch: &Sketch) -> f32 {
+    fn score(&self, glyph: usize, sketch: &Sketch, mark_cost: f32) -> f32 {
         self.blocks
             .iter()
             .find_map(|block| {
                 let lane = (0..LANES).find(|&lane| {
-                    block.glyphs[lane] as usize == glyph && block.cost[lane].is_finite()
+                    block.glyphs[lane] as usize == glyph && block.energy[lane].is_finite()
                 })?;
-                block.scores(sketch, f32::NEG_INFINITY).map(|scores| scores[lane])
+                block.scores(sketch, mark_cost, f32::NEG_INFINITY).map(|scores| scores[lane])
             })
             .unwrap_or(f32::NEG_INFINITY)
     }
@@ -231,9 +241,13 @@ impl Sketch {
 }
 
 impl Block {
+    fn costs(&self, mark_cost: f32) -> [f32; LANES] {
+        std::array::from_fn(|lane| self.energy[lane] + self.marks[lane] * mark_cost)
+    }
+
     /// 組の全文字の点数。どれも `floor` を超えられないと途中で分かれば None。
-    fn scores(&self, sketch: &Sketch, floor: f32) -> Option<[f32; LANES]> {
-        let mut scores = self.cost.map(|cost| -cost);
+    fn scores(&self, sketch: &Sketch, mark_cost: f32, floor: f32) -> Option<[f32; LANES]> {
+        let mut scores = self.costs(mark_cost).map(|cost| -cost);
         let steps = self
             .coefficients
             .as_chunks::<STEP>()
@@ -258,24 +272,29 @@ impl Block {
     }
 
     /// この組の点数の上限。重なりは、絵と文字の大きさの積を超えない。
-    fn limit(&self, size: f32) -> f32 {
+    fn limit(&self, size: f32, mark_cost: f32) -> f32 {
         let size = size * 0.5;
         let nearest = size.clamp(self.smallest, self.largest);
-        (2.0 * size - nearest) * nearest - if self.smallest > 0.0 { PER_MARK } else { 0.0 }
+        (2.0 * size - nearest) * nearest - if self.smallest > 0.0 { mark_cost } else { 0.0 }
     }
 }
 
 /// `blocks` は形の大きさの順に並んでいること。上限が届かなくなった組で打ち切る。
-fn best_glyph(blocks: &[Block], sketch: &Sketch, mut floor: f32) -> Option<(f32, u16)> {
+fn best_glyph(
+    blocks: &[Block],
+    sketch: &Sketch,
+    mark_cost: f32,
+    mut floor: f32,
+) -> Option<(f32, u16)> {
     let mut found = None;
     // 文字の側は2列の平均なので、大きさは元の形の √½ 倍を超えない。
     let size = sketch.rest[0] * std::f32::consts::FRAC_1_SQRT_2;
     let middle = blocks.partition_point(|block| block.largest * 2.0 < size);
     let mut visit = |block: &Block| {
-        if block.limit(size) <= floor {
+        if block.limit(size, mark_cost) <= floor {
             return false;
         }
-        let Some(scores) = block.scores(sketch, floor) else {
+        let Some(scores) = block.scores(sketch, mark_cost, floor) else {
             return true;
         };
         for (score, &glyph) in scores.into_iter().zip(&block.glyphs) {
@@ -382,7 +401,8 @@ mod tests {
                 }
                 let space = Some(glyph) == solver.lone_space;
                 let base = if space { best[x][0] } else { best[x][0].max(best[x][1]) };
-                let score = if space { 0.0 } else { solver.basis.score(glyph, &sketch) };
+                let score =
+                    if space { 0.0 } else { solver.basis.score(glyph, &sketch, solver.mark_cost) };
                 let again = kept.contains(&Placed { glyph: glyph as u32, x: x as u32 });
                 let total = base + score - PER_GLYPH + if again { stability } else { 0.0 };
                 let slot = &mut best[x + advance][space as usize];
@@ -407,7 +427,8 @@ mod tests {
                     Sketch::new(solver.basis.features(&solver.columns[placed.x as usize..]));
                 let glyph = placed.glyph as usize;
                 let space = Some(glyph) == solver.lone_space;
-                let score = if space { 0.0 } else { solver.basis.score(glyph, &sketch) };
+                let score =
+                    if space { 0.0 } else { solver.basis.score(glyph, &sketch, solver.mark_cost) };
                 score - PER_GLYPH + if kept.contains(placed) { stability } else { 0.0 }
             })
             .sum()
@@ -437,6 +458,7 @@ mod tests {
                     (p.x + sheet.glyphs()[p.glyph as usize].advance as u32) as usize <= width
                 });
                 let stability = random.below(3) as f32 * 0.5;
+                solver.set_whitespace(random.below(4) as f32);
                 let mut row = Vec::new();
                 solver.solve_row(&sheet, &strip, width, &previous, stability, &mut row);
                 let highest = highest(&mut solver, &sheet, &strip, width, &previous, stability);

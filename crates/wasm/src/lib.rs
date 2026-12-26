@@ -9,6 +9,7 @@ pub struct Session {
     rgba: Vec<u8>,
     luma: Vec<u8>,
     width: usize,
+    levels: [f32; 8],
 }
 
 #[unsafe(no_mangle)]
@@ -53,6 +54,7 @@ pub unsafe extern "C" fn session_new(
             rgba: Vec::new(),
             luma: Vec::new(),
             width: 0,
+            levels: [0.0; 8],
         })),
         _ => std::ptr::null_mut(),
     }
@@ -84,22 +86,34 @@ pub extern "C" fn session_input(session: &mut Session, width: usize, height: usi
     session.rgba.as_mut_ptr()
 }
 
+/// 変換の設定を書き込む場所。並びは `web/engine.js` の `LEVELS` と同じ。
+#[unsafe(no_mangle)]
+pub extern "C" fn session_levels(session: &mut Session) -> *mut f32 {
+    session.levels.as_mut_ptr()
+}
+
 /// 書き込まれた画素を変換し、置いた文字の数を返す。
 #[unsafe(no_mangle)]
-pub extern "C" fn session_convert(
-    session: &mut Session,
-    style: u32,
-    detail: f32,
-    stability: f32,
-    invert: bool,
-) -> usize {
+pub extern "C" fn session_convert(session: &mut Session, style: u32, invert: bool) -> usize {
     let style = match style {
         0 => Style::Line,
         1 => Style::Tone,
         _ => Style::Ramp,
     };
     luma_from_rgba(&session.rgba, &mut session.luma);
-    let options = Options { style, detail, stability, invert };
+    let [detail, prune, outline, brightness, contrast, ink, whitespace, stability] = session.levels;
+    let options = Options {
+        style,
+        detail,
+        prune,
+        outline,
+        brightness,
+        contrast,
+        ink,
+        whitespace,
+        stability,
+        invert,
+    };
     session.engine.convert(&session.luma, session.width, &options).placed().len()
 }
 

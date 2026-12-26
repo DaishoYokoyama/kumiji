@@ -294,6 +294,106 @@ fn detail_adds_weaker_lines() {
 }
 
 #[test]
+fn tone_settings_change_what_they_name() {
+    let width = 80;
+    let picture: Vec<u8> = (0..width * HEIGHT * 3)
+        .map(|i| match i % width {
+            0..20 => 60,
+            20..40 => 180,
+            60 => 200,
+            _ => 255,
+        })
+        .collect();
+    let mut engine = Engine::new(sheet(true));
+    let mut ink = |options| {
+        engine.convert(&picture, width, &Options { style: Style::Tone, ..options });
+        [4..14, 25..34, 56..64].map(|columns| ink_in_columns(&engine, width, columns))
+    };
+    let standard = Options::default();
+    let [dark, pale, line] = ink(standard);
+
+    let [darker, paler, _] = ink(Options { brightness: 1.0, ..standard });
+    assert!(paler < pale * 0.7 && darker <= dark, "明るくしても薄くならない");
+    let [_, deeper, _] = ink(Options { brightness: -1.0, ..standard });
+    assert!(deeper > pale * 1.2, "暗くしても濃くならない");
+
+    let [darker, paler, _] = ink(Options { contrast: 2.0, ..standard });
+    assert!(darker / paler > dark / pale * 1.3, "明暗の差が広がらない");
+
+    let [same_dark, _, no_line] = ink(Options { outline: 0.0, ..standard });
+    assert!(no_line < line * 0.9 && same_dark == dark, "{no_line} / {line}、{same_dark} / {dark}");
+
+    let halved = ink(Options { ink: 0.5, ..standard });
+    for (half, full) in halved.into_iter().zip([dark, pale, line]) {
+        assert!((half - full * 0.5).abs() < full * 1e-3, "{half} / {full}");
+    }
+}
+
+#[test]
+fn ramp_follows_brightness_and_contrast() {
+    let mut engine = Engine::new(sheet(true));
+    let mut ink = |options| {
+        engine.convert(&[180; 40 * HEIGHT], 40, &Options { style: Style::Ramp, ..options });
+        engine.target().iter().sum::<f32>()
+    };
+    let standard = ink(Options::default());
+    assert!(ink(Options { brightness: 1.0, ..Options::default() }) < standard * 0.9);
+    assert!(ink(Options { contrast: 2.0, ..Options::default() }) < standard * 0.9);
+}
+
+#[test]
+fn more_whitespace_leaves_more_paper() {
+    let picture = noise(120 * HEIGHT * 3, 5);
+    let mut engine = Engine::new(sheet(true));
+    let marks = [-1.0, 0.0, 1.0, 7.0, 1000.0].map(|whitespace| {
+        let options = Options { style: Style::Tone, ink: 0.3, whitespace, ..Options::default() };
+        engine.convert(&picture, 120, &options);
+        engine.text().chars().filter(|ch| !ch.is_whitespace()).count()
+    });
+    let [negative, zero, standard, high, highest] = marks;
+    assert!(zero >= standard && standard > high && highest == 0, "{marks:?}");
+    assert_eq!(negative, zero);
+}
+
+#[test]
+fn settings_out_of_range_act_like_the_nearest_end() {
+    type Set = fn(&mut Options, f32);
+    let picture = noise(60 * HEIGHT * 2, 5);
+    let next: Vec<u8> = picture.iter().map(|value| value ^ 1).collect();
+    let convert = |style, set: Set, value| {
+        let mut options = Options { style, stability: 0.3, ..Options::default() };
+        set(&mut options, value);
+        let mut engine = Engine::new(sheet(true));
+        engine.convert(&picture, 60, &options);
+        let placed = engine.convert(&next, 60, &options).placed().to_vec();
+        (placed, engine.target().to_vec())
+    };
+    let settings: [(Set, f32, Option<f32>); 8] = [
+        (|options, value| options.detail = value, 0.0, Some(1.0)),
+        (|options, value| options.prune = value, 0.0, None),
+        (|options, value| options.outline = value, 0.0, None),
+        (|options, value| options.brightness = value, -1.0, Some(1.0)),
+        (|options, value| options.contrast = value, 0.0, None),
+        (|options, value| options.ink = value, 0.0, None),
+        (|options, value| options.whitespace = value, 0.0, None),
+        (|options, value| options.stability = value, 0.0, None),
+    ];
+    for style in [Style::Line, Style::Tone, Style::Ramp] {
+        for (i, &(set, least, most)) in settings.iter().enumerate() {
+            let below = convert(style, set, least - 3.0);
+            assert!(below == convert(style, set, least), "{style:?} {i}");
+            if let Some(most) = most {
+                let above = convert(style, set, most + 3.0);
+                assert!(above == convert(style, set, most), "{style:?} {i}");
+            }
+            for value in [f32::INFINITY, f32::NAN] {
+                convert(style, set, value);
+            }
+        }
+    }
+}
+
+#[test]
 fn invert_swaps_paper_and_ink() {
     let width = 40;
     let picture = band_and_line(width, 2);
@@ -336,16 +436,19 @@ fn crowded_lines_go_unless_they_are_long_or_clear() {
     for row in 0..5 {
         lines.extend((0..16).map(|i| (16 + i * 9, 4 + row * 30, LENGTH, 90)));
     }
+    let picture = upright_lines(width, height, &lines);
     let mut engine = Engine::new(sheet(true));
-    engine.convert(&upright_lines(width, height, &lines), width, &Options::default());
-    let kept = |columns: std::ops::Range<usize>, length: usize| {
-        ink_in_columns(&engine, width, columns) / length as f32
+    let mut kept = |prune| {
+        engine.convert(&picture, width, &Options { prune, ..Options::default() });
+        [(0..10, 140), (230..252, LENGTH), (166..182, 10), (26..152, 5 * 14 * LENGTH)]
+            .map(|(columns, length)| ink_in_columns(&engine, width, columns) / length as f32)
     };
-    let long = kept(0..10, 140);
-    let open = kept(230..252, LENGTH);
-    let clear = kept(166..182, 10);
-    let crowd = kept(26..152, 5 * 14 * LENGTH);
+    let [long, open, clear, crowd] = kept(1.0);
     assert!(long.min(open).min(clear) > 0.3 && crowd < 0.03, "{long} {open} {clear} {crowd}");
+    let [.., crowd] = kept(0.0);
+    assert!(crowd > 0.3, "0でも短い線が落ちる: {crowd}");
+    let [long, open, ..] = kept(3.0);
+    assert!(long > 0.15 && open < 0.03, "{long} {open}");
 }
 
 #[test]
