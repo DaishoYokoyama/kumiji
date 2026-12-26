@@ -316,3 +316,78 @@ fn a_picture_of_another_width_starts_over() {
     let mut fresh = Engine::new(sheet(true));
     assert_eq!(fresh.convert(&band_and_line(60, 2), 60, &options).placed(), after);
 }
+
+/// `(左, 上, 長さ, 濃さ)` の縦線を、白い紙に2画素の幅で引く。
+fn upright_lines(width: usize, height: usize, lines: &[(usize, usize, usize, u8)]) -> Vec<u8> {
+    let mut picture = vec![255; width * height];
+    for &(left, top, length, ink) in lines {
+        for y in top..top + length {
+            picture[y * width + left..][..2].fill(255 - ink);
+        }
+    }
+    picture
+}
+
+#[test]
+fn crowded_lines_go_unless_they_are_long_or_clear() {
+    const LENGTH: usize = 24;
+    let (width, height) = (320, 160);
+    let mut lines = vec![(4, 8, 140, 90), (240, 60, LENGTH, 90), (174, 60, 10, 250)];
+    for row in 0..5 {
+        lines.extend((0..16).map(|i| (16 + i * 9, 4 + row * 30, LENGTH, 90)));
+    }
+    let mut engine = Engine::new(sheet(true));
+    engine.convert(&upright_lines(width, height, &lines), width, &Options::default());
+    let kept = |columns: std::ops::Range<usize>, length: usize| {
+        ink_in_columns(&engine, width, columns) / length as f32
+    };
+    let long = kept(0..10, 140);
+    let open = kept(230..252, LENGTH);
+    let clear = kept(166..182, 10);
+    let crowd = kept(26..152, 5 * 14 * LENGTH);
+    assert!(long.min(open).min(clear) > 0.3 && crowd < 0.03, "{long} {open} {clear} {crowd}");
+}
+
+#[test]
+fn faint_noise_settles_without_leaving_a_trail() {
+    let (width, height) = (160, 64);
+    let still = upright_lines(width, height, &[(40, 0, 64, 24), (100, 0, 64, 120)]);
+    let shaken = |seed| -> Vec<u8> {
+        still.iter().zip(noise(still.len(), seed)).map(|(&a, b)| a - 6 + b % 7).collect()
+    };
+    let options = Options { stability: 0.3, ..Options::default() };
+    let mut engine = Engine::new(sheet(true));
+    let mut change = |stability| {
+        let options = Options { stability, ..options };
+        engine.convert(&shaken(1), width, &options);
+        (2..12u32).fold(0.0, |sum: f32, seed| {
+            let before = engine.target().to_vec();
+            engine.convert(&shaken(seed), width, &options);
+            sum + before.iter().zip(engine.target()).map(|(a, b)| (a - b).abs()).sum::<f32>()
+        })
+    };
+    let (loose, settled) = (change(0.0), change(0.3));
+    assert!(settled < loose * 0.6, "{settled} {loose}");
+
+    let moved = upright_lines(width, height, &[(60, 0, 64, 24), (120, 0, 64, 120)]);
+    engine.convert(&moved, width, &options);
+    for old in [30..50, 90..110] {
+        assert_eq!(ink_in_columns(&engine, width, old), 0.0);
+    }
+    assert!(ink_in_columns(&engine, width, 50..70) > 10.0);
+}
+
+#[test]
+fn any_size_converts_twice() {
+    for width in [1, 2, 3, 4, 5, 15, 16, 17, 33] {
+        for rows in [1, 2, 5] {
+            let mut engine = Engine::new(sheet(true));
+            for style in [Style::Line, Style::Tone, Style::Ramp, Style::Line] {
+                let options = Options { style, stability: 0.3, ..Options::default() };
+                let art = engine.convert(&noise(width * rows * HEIGHT, 7), width, &options);
+                assert_eq!(art.rows().count(), rows);
+                assert!(engine.target().iter().all(|value| value.is_finite()));
+            }
+        }
+    }
+}

@@ -1,0 +1,299 @@
+use crate::filter::{blur, gaussian};
+
+const LINE_SIGMA: f32 = 1.4;
+const SURROUND_SIGMA: f32 = 2.4;
+const FAINTEST: f32 = 0.004;
+/// 混み具合と、動いたかどうかを調べる升目の大きさ。
+const TILE: usize = 16;
+
+/// 絵の濃さから、輪郭と細い線を1画素の幅で取り出す。
+///
+/// 毛や草むらの短い線は、線の強さでは顔や輪郭と見分けられない。近い点をつないで1本の線にし、
+/// 長さと、まわりの混み具合で選ぶ。
+#[derive(Default)]
+pub struct Lines {
+    response: Vec<f32>,
+    surround: Vec<f32>,
+    settled: Vec<f32>,
+    peaks: Vec<Peak>,
+    labels: Vec<u32>,
+    strokes: Vec<Stroke>,
+    map: Vec<f32>,
+}
+
+/// 線の峰にあたる1画素。
+struct Peak {
+    x: u32,
+    y: u32,
+    strength: f32,
+    label: u32,
+}
+
+/// つながった線1本。`parent` が自分でないものは、ほかの線にまとめられている。
+#[derive(Clone, Copy)]
+struct Stroke {
+    parent: u32,
+    left: u32,
+    right: u32,
+    top: u32,
+    bottom: u32,
+    count: f32,
+    strength: f32,
+    crowd: f32,
+}
+
+impl Lines {
+    /// 線の強さを0〜1で返す。`detail` が大きいほど弱い線も残す。
+    /// `settle` が true なら、前回とほとんど変わらない場所のノイズをならす。
+    pub fn trace(&mut self, ink: &[f32], width: usize, detail: f32, settle: bool) -> &[f32] {
+        self.respond(ink, width);
+        if settle && self.settled.len() == ink.len() {
+            self.settle(width);
+        } else {
+            self.settled.clone_from(&self.response);
+        }
+        self.thin(width);
+        let threshold = self.threshold(ink.len(), detail);
+        self.connect(width, threshold);
+        self.keep_long(width, threshold);
+        &self.map
+    }
+
+    fn respond(&mut self, ink: &[f32], width: usize) {
+        let rest = (SURROUND_SIGMA.powi(2) - LINE_SIGMA.powi(2)).sqrt();
+        blur(ink, width, &gaussian(LINE_SIGMA), true, &mut self.response);
+        blur(&self.response, width, &gaussian(rest), true, &mut self.surround);
+        self.response.iter_mut().zip(&self.surround).for_each(|(line, around)| *line -= around);
+    }
+
+    /// 動いた升目まで前のフレームと混ぜると残像が出るので、升目ごとに一番大きい変化で決める。
+    fn settle(&mut self, width: usize) {
+        const NOISE: f32 = 0.01;
+        const LEAST: f32 = 0.15;
+        let bands = self.response.chunks_mut(width * TILE);
+        for (new, old) in bands.zip(self.settled.chunks_mut(width * TILE)) {
+            let mut changes = vec![[0.0f32; TILE]; width.div_ceil(TILE)];
+            for (new, old) in new.chunks_exact(width).zip(old.chunks_exact(width)) {
+                let tiles = new.chunks(TILE).zip(old.chunks(TILE));
+                for (most, (new, old)) in changes.iter_mut().zip(tiles) {
+                    for ((most, new), old) in most.iter_mut().zip(new).zip(old) {
+                        *most = larger(*most, (new - old).abs());
+                    }
+                }
+            }
+            for (new, old) in new.chunks_exact_mut(width).zip(old.chunks_exact_mut(width)) {
+                let tiles = new.chunks_mut(TILE).zip(old.chunks_mut(TILE));
+                for (most, (new, old)) in changes.iter().zip(tiles) {
+                    let change = most.iter().copied().fold(0.0, f32::max);
+                    let gain = (change / NOISE - 1.0).clamp(LEAST, 1.0);
+                    for (new, old) in new.iter_mut().zip(old) {
+                        *old += (*new - *old) * gain;
+                        *new = *old;
+                    }
+                }
+            }
+        }
+    }
+
+    /// 峰の画素だけを残す。粗くした絵にも線がある所を強くする。
+    fn thin(&mut self, width: usize) {
+        let broad = Broad::new(&self.surround, width);
+        self.peaks.clear();
+        let height = self.response.len() / width;
+        let inner = if width > 2 { 1..height.saturating_sub(1) } else { 0..0 };
+        let mut found = vec![false; width.saturating_sub(2)];
+        for y in inner {
+            let at =
+                |dx: usize, dy: usize| &self.response[(y + dy - 1) * width + dx..][..width - 2];
+            let center = at(1, 1);
+            let sides = [
+                (at(0, 1), at(2, 1)),
+                (at(1, 0), at(1, 2)),
+                (at(0, 0), at(2, 2)),
+                (at(2, 0), at(0, 2)),
+            ];
+            for (x, found) in found.iter_mut().enumerate() {
+                let value = center[x];
+                let peaks: u32 =
+                    sides.iter().map(|(a, b)| ((value > a[x]) & (value >= b[x])) as u32).sum();
+                *found = (value > FAINTEST) & (peaks >= 2);
+            }
+            for (x, _) in found.iter().enumerate().filter(|(_, found)| **found) {
+                let value = center[x];
+                let strength = (value * (value * broad.at(x + 1, y)).sqrt()).sqrt();
+                self.peaks.push(Peak { x: x as u32 + 1, y: y as u32, strength, label: NONE });
+            }
+        }
+    }
+
+    /// `detail` で決まる画素の数に収まる、線の強さの下限。
+    fn threshold(&self, pixels: usize, detail: f32) -> f32 {
+        const BINS: usize = 512;
+        const SCALE: f32 = BINS as f32 * 2.0;
+        let mut histogram = [0u32; BINS];
+        for peak in &self.peaks {
+            histogram[((peak.strength * SCALE) as usize).min(BINS - 1)] += 1;
+        }
+        let budget = pixels as f32 * (0.0085 + 0.06 * detail.clamp(0.0, 1.0).powi(2));
+        let mut passed = 0;
+        for (bin, count) in histogram.iter().enumerate().rev() {
+            passed += count;
+            if passed as f32 > budget {
+                return FAINTEST.max((bin + 1) as f32 / SCALE);
+            }
+        }
+        FAINTEST
+    }
+
+    /// `threshold` の半分より強い画素を、[`REACH`] 以内のものどうしつなぐ。
+    fn connect(&mut self, width: usize, threshold: f32) {
+        const REACH: usize = 3;
+        self.peaks.retain(|peak| peak.strength > threshold * 0.5);
+        self.labels.clear();
+        self.labels.resize(self.response.len(), NONE);
+        self.strokes.clear();
+        for peak in &mut self.peaks {
+            let (x, y) = (peak.x as usize, peak.y as usize);
+            let near = x.saturating_sub(REACH)..(x + REACH + 1).min(width);
+            for above in y.saturating_sub(REACH)..=y {
+                for &other in &self.labels[above * width..][near.clone()] {
+                    if other != NONE && other != peak.label {
+                        peak.label = join(&mut self.strokes, peak.label, other);
+                    }
+                }
+            }
+            if peak.label == NONE {
+                peak.label = self.strokes.len() as u32;
+                self.strokes.push(Stroke {
+                    parent: peak.label,
+                    left: peak.x,
+                    right: peak.x,
+                    top: peak.y,
+                    bottom: peak.y,
+                    count: 0.0,
+                    strength: 0.0,
+                    crowd: 0.0,
+                });
+            }
+            let stroke = &mut self.strokes[peak.label as usize];
+            stroke.left = stroke.left.min(peak.x);
+            stroke.right = stroke.right.max(peak.x);
+            stroke.bottom = peak.y;
+            self.labels[y * width + x] = peak.label;
+        }
+    }
+
+    /// 長い線だけを残す。混んだ場所ほど、また弱い線ほど、長くないと残さない。
+    fn keep_long(&mut self, width: usize, threshold: f32) {
+        const LENGTH: f32 = 20.0;
+        const CROWD_LENGTH: f32 = 450.0;
+        const CLEAR: f32 = 2.5;
+        let columns = width.div_ceil(TILE) + 2;
+        let rows = (self.response.len() / width).div_ceil(TILE) + 2;
+        let mut tiles = vec![0.0f32; columns * rows];
+        let corner = |peak: &Peak| peak.y as usize / TILE * columns + peak.x as usize / TILE;
+        self.peaks.iter().for_each(|peak| tiles[corner(peak) + columns + 1] += 1.0);
+        for peak in &mut self.peaks {
+            let corner = corner(peak);
+            let around = (0..3).flat_map(|row| &tiles[corner + row * columns..][..3]);
+            peak.label = root(&mut self.strokes, peak.label);
+            let stroke = &mut self.strokes[peak.label as usize];
+            stroke.count += 1.0;
+            stroke.strength += peak.strength;
+            stroke.crowd += around.sum::<f32>() / (9 * TILE * TILE) as f32;
+        }
+        self.map.clear();
+        self.map.resize(self.response.len(), 0.0);
+        for peak in &self.peaks {
+            let stroke = &self.strokes[peak.label as usize];
+            let [across, down] = [stroke.right - stroke.left, stroke.bottom - stroke.top]
+                .map(|length| (length + 1) as f32);
+            // 弱い線との差がはっきりした線は、毛ではなく描かれた線とみて、短くても残す。
+            let ratio = stroke.strength / (stroke.count * threshold);
+            let needed = (LENGTH / ratio + CROWD_LENGTH * stroke.crowd / stroke.count)
+                * (CLEAR / ratio).min(1.0);
+            let long = ((across.hypot(down) / needed - 0.6) * (1.0 / 1.4)).clamp(0.0, 1.0);
+            let strong = (peak.strength * (4.0 / threshold) - 2.0).clamp(0.0, 1.0);
+            self.map[peak.y as usize * width + peak.x as usize] = long * strong;
+        }
+    }
+}
+
+const NONE: u32 = u32::MAX;
+
+/// `f32::max` と違い、wasmでもSIMDの命令になる。
+fn larger(a: f32, b: f32) -> f32 {
+    if b > a { b } else { a }
+}
+
+fn root(strokes: &mut [Stroke], mut label: u32) -> u32 {
+    while strokes[label as usize].parent != label {
+        let above = strokes[strokes[label as usize].parent as usize].parent;
+        strokes[label as usize].parent = above;
+        label = above;
+    }
+    label
+}
+
+/// `label` は、まだ無い（[`NONE`]）か、まとめ先の線。
+///
+/// 上の行から順に番号を付けるので、小さい番号を残せば `top` は合っている。
+/// `bottom` は、呼び出し元がこのあと今の行に直す。
+fn join(strokes: &mut [Stroke], label: u32, other: u32) -> u32 {
+    let other = root(strokes, other);
+    if label == NONE || label == other {
+        return other;
+    }
+    let (kept, gone) = (label.min(other), label.max(other));
+    let from = strokes[gone as usize];
+    strokes[gone as usize].parent = kept;
+    let into = &mut strokes[kept as usize];
+    into.left = into.left.min(from.left);
+    into.right = into.right.max(from.right);
+    kept
+}
+
+/// 縦横を4分の1にした絵の、線の強さ。毛の1本ずつは消え、目や輪郭は残る。
+struct Broad {
+    map: Vec<f32>,
+    width: usize,
+}
+
+impl Broad {
+    const SHRINK: usize = 4;
+
+    /// `smooth` は [`SURROUND_SIGMA`] でぼかした絵。
+    fn new(smooth: &[f32], width: usize) -> Self {
+        const SIGMA: f32 = 4.0;
+        let shrink = Self::SHRINK as f32;
+        let height = smooth.len() / width;
+        let [across, down] = [width, height].map(|length| length.div_ceil(Self::SHRINK));
+        let pick = |i: usize, length: usize| (i * Self::SHRINK + 2).min(length - 1);
+        let small: Vec<f32> = (0..across * down)
+            .map(|i| smooth[pick(i / across, height) * width + pick(i % across, width)])
+            .collect();
+        let (mut fine, mut coarse) = (Vec::new(), Vec::new());
+        let rest = (SIGMA.powi(2) - SURROUND_SIGMA.powi(2)).sqrt() / shrink;
+        blur(&small, across, &gaussian(rest), true, &mut fine);
+        blur(&fine, across, &gaussian(SIGMA * 1.4 / shrink), true, &mut coarse);
+        fine.iter_mut().zip(&coarse).for_each(|(fine, coarse)| *fine -= coarse);
+        let mut beside = fine.clone();
+        for (out, line) in beside.chunks_exact_mut(across).zip(fine.chunks_exact(across)) {
+            out.iter_mut().zip(&line[1..]).for_each(|(out, right)| *out = larger(*out, *right));
+            out[1..].iter_mut().zip(line).for_each(|(out, left)| *out = larger(*out, *left));
+        }
+        let mut map: Vec<f32> = beside.iter().map(|value| larger(*value, 0.0)).collect();
+        if down > 1 {
+            map.iter_mut()
+                .zip(&beside[across..])
+                .for_each(|(out, below)| *out = larger(*out, *below));
+            (map[across..].iter_mut().zip(&beside))
+                .for_each(|(out, above)| *out = larger(*out, *above));
+        }
+        Self { map, width: across }
+    }
+
+    fn at(&self, x: usize, y: usize) -> f32 {
+        self.map[y / Self::SHRINK * self.width + x / Self::SHRINK]
+    }
+}

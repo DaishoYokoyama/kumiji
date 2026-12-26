@@ -268,7 +268,8 @@ impl Block {
 /// `blocks` は形の大きさの順に並んでいること。上限が届かなくなった組で打ち切る。
 fn best_glyph(blocks: &[Block], sketch: &Sketch, mut floor: f32) -> Option<(f32, u16)> {
     let mut found = None;
-    let size = sketch.rest[0];
+    // 文字の側は2列の平均なので、大きさは元の形の √½ 倍を超えない。
+    let size = sketch.rest[0] * std::f32::consts::FRAC_1_SQRT_2;
     let middle = blocks.partition_point(|block| block.largest * 2.0 < size);
     let mut visit = |block: &Block| {
         if block.limit(size) <= floor {

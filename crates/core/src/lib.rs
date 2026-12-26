@@ -7,6 +7,7 @@
 
 mod basis;
 mod filter;
+mod lines;
 mod ramp;
 mod sheet;
 mod solve;
@@ -127,7 +128,7 @@ impl Engine {
         self.width = width;
 
         let ink = self.solver.basis().densest_ink();
-        self.target.prepare(&luma[..width * height], width, options, ink);
+        self.target.prepare(&luma[..width * height], width, options, ink, keep);
         for row in 0..rows {
             let strip = &self.target.map()[row * row_height * width..][..row_height * width];
             if options.style == Style::Ramp {
