@@ -1,4 +1,5 @@
-import { AaEngine, DEFAULTS, sheetFromFont } from "./engine.js";
+import { DEFAULTS, sheetFromFont } from "./engine.js";
+import { AaPool, Race } from "./pool.js";
 import * as scenes from "./scenes.js";
 
 const FONT = "AA Lattice Gothic";
@@ -24,18 +25,26 @@ const CHARSETS = {
   latin: /[!-~]/,
 };
 const BLANKS = [" ", "\u3000"];
-const STEPS = { read: "絵の読み出し", pass: "wasmへ渡す", pick: "文字を選ぶ", show: "画面に描く" };
+const STEPS = ["絵の読み出し", "文字を選ぶ", "画面に描く", "入れてから出るまで"];
+// これより増やすと、表示が元の動きから遅れて見える。
+const MOST_IN_FLIGHT = 2;
 
 const $ = (id) => document.getElementById(id);
 const paper = $("paper");
 const stage = $("stage");
-const work = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+// 大きい動画は、CPUとGPUのどちらで縮めて読むのが速いかが端末で変わる。
+const readers = [true, false].map((willReadFrequently) =>
+  document.createElement("canvas").getContext("2d", { willReadFrequently }),
+);
+let work = readers[0];
 const layer = document.createElement("canvas").getContext("2d");
 const settings = { style: "line", view: "aa", dark: false, paused: false };
 
-let instance;
 let charset;
-let engine;
+let pool;
+let version = 0;
+let inFlight = 0;
+let drawn = {};
 let baseline;
 let source;
 let title = "";
@@ -63,16 +72,17 @@ async function start() {
   ]);
   const face = new FontFace(FONT, font);
   document.fonts.add(await face.load());
-  ({ instance } = await WebAssembly.instantiate(wasm, {}));
   charset = [...new TextDecoder().decode(glyphs)].filter((ch) => ch !== "\n");
-  useChars(charset);
-  $("meter").replaceChildren(...Object.values(STEPS).concat("合計").map(meterRow));
+  const { sheet } = makeSheet(charset);
+  baseline = sheet.baseline;
+  pool = await AaPool.create({ wasm, sheet, spawn });
+  $("meter").replaceChildren(...STEPS.map(meterRow));
   bind();
   await open(() => scenes.cat(), "動く線画", "cat");
   requestAnimationFrame(tick);
 }
 
-function useChars(chars) {
+function makeSheet(chars) {
   const font = `${LINE_HEIGHT}px "${FONT}"`;
   const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
   context.font = font;
@@ -82,13 +92,17 @@ function useChars(chars) {
     return !BLANKS.includes(ch) && Math.abs(width - Math.round(width)) < 0.01;
   });
   const sheet = sheetFromFont(context, font, LINE_HEIGHT, [...BLANKS, ...aligned]);
-  const used = sheet.glyphs.map(({ ch }) => ch).filter((ch) => !BLANKS.includes(ch));
+  return { sheet, used: sheet.glyphs.map(({ ch }) => ch).filter((ch) => !BLANKS.includes(ch)) };
+}
+
+function useChars(chars) {
+  const { sheet, used } = makeSheet(chars);
   if (!used.length) return used;
-  engine?.free();
-  engine = AaEngine.create(instance, sheet);
+  version++;
   baseline = sheet.baseline;
   samples = [];
   dirty = true;
+  pool.use(sheet).catch(giveUp);
   return used;
 }
 
@@ -157,15 +171,19 @@ function tick(now) {
     clock += passed;
     if (!waitsForVideo) dirty = true;
   }
-  if (!source || !dirty) return;
+  if (!source || !dirty || inFlight >= MOST_IN_FLIGHT) return;
   dirty = false;
   try {
     convert();
   } catch (error) {
-    source.close?.();
-    source = undefined;
-    say(`変換できませんでした。${error.message}`);
+    giveUp(error);
   }
+}
+
+function giveUp(error) {
+  source?.close?.();
+  source = undefined;
+  say(`変換できませんでした。${error.message}`);
 }
 
 function convert() {
@@ -175,36 +193,42 @@ function convert() {
   );
   const height = rows * LINE_HEIGHT;
   const width = Math.min(WIDEST, Math.max(1, Math.round(height * source.aspect)));
+  source.race ??= new Race(source.live ? readers.length : 1);
+  const reader = source.race.pick();
+  work = readers[reader];
   if (work.canvas.width !== width || work.canvas.height !== height) {
     work.canvas.width = width;
     work.canvas.height = height;
   }
 
-  const marks = [performance.now()];
+  const started = performance.now();
   source.draw(work, width, height, clock);
   const { data } = work.getImageData(0, 0, width, height);
-  marks.push(performance.now());
-  engine.input(width, height).set(data);
-  marks.push(performance.now());
-  const converted = engine.convert(options());
-  marks.push(performance.now());
-  result = {
-    engine,
-    lines: engine.lines(converted),
-    placed: converted.placed.slice(),
-    rowEnds: converted.rowEnds.slice(),
-    width,
-    height,
-  };
-  show();
-  marks.push(performance.now());
-
+  const read = performance.now() - started;
+  source.race.record(reader, read);
+  const frame = { source, version };
+  const isCurrent = () => frame.source === source && frame.version === version;
   if (videoFrames.waiting) videoFrames.converted++;
   videoFrames.waiting = false;
-  samples.push(marks);
-  if (samples.length > 60) samples.shift();
-  const watched = source.live && !settings.paused;
-  if (!watched || samples.length === 1 || ++conversions % 15 === 0) report();
+
+  inFlight++;
+  pool
+    .convert(data, width, height, options(), settings.view === "target")
+    .then((converted) => {
+      if (!isCurrent()) return;
+      result = { ...converted, version, width, height };
+      const chosen = performance.now();
+      show();
+      const shown = performance.now();
+      samples.push({ times: [read, converted.time, shown - chosen, shown - started], shown });
+      if (samples.length > 60) samples.shift();
+      const watched = source.live && !settings.paused;
+      if (!watched || samples.length === 1 || ++conversions % 15 === 0) report();
+    })
+    .catch((error) => {
+      if (isCurrent()) giveUp(error);
+    })
+    .finally(() => inFlight--);
 }
 
 const level = (name) => Number($(name).value);
@@ -230,9 +254,13 @@ function show() {
   const { width, height, placed, rowEnds } = result;
   const tallest = parseFloat(getComputedStyle(paper).maxHeight);
   const shown = Math.min(stage.clientWidth, (tallest * width) / height);
-  const scale = (shown * Math.min(devicePixelRatio || 1, 3)) / width;
-  const [w, h] = [Math.round(width * scale), Math.round(height * scale)];
-  if (paper.width !== w || paper.height !== h) {
+  const sharpness = Math.min(devicePixelRatio || 1, source?.live && !settings.paused ? 2 : 3);
+  // 行の高さを整数にして、行ごとに描き直しても境目が残らないようにする。
+  const cell = Math.max(1, Math.round((shown * sharpness * LINE_HEIGHT) / width));
+  const scale = cell / LINE_HEIGHT;
+  const [w, h] = [Math.max(1, Math.round(width * scale)), rowEnds.length * cell];
+  const resized = paper.width !== w || paper.height !== h;
+  if (resized) {
     paper.width = w;
     paper.height = h;
   }
@@ -240,8 +268,11 @@ function show() {
   const context = paper.getContext("2d");
   const [ink, ground] = settings.dark ? ["#fff", "#000"] : ["#000", "#fff"];
   context.setTransform(1, 0, 0, 1, 0, 0);
+  const kept = !resized && settings.view === "aa" && drawn.version === version;
+  const before = kept && drawn.dark === settings.dark ? drawn.lines : [];
+  drawn = settings.view === "aa" ? { lines: result.lines, version, dark: settings.dark } : {};
   context.fillStyle = ground;
-  context.fillRect(0, 0, w, h);
+  if (!before.length) context.fillRect(0, 0, w, h);
 
   if (settings.view === "source") {
     context.drawImage(work.canvas, 0, 0, w, h);
@@ -259,29 +290,35 @@ function show() {
       for (let i = start; i + 1 < end; i += 2) {
         const [left, right] = [placed[i * 2 + 1], placed[i * 2 + 3]];
         context.fillRect(
-          left * scale, row * LINE_HEIGHT * scale, (right - left) * scale, LINE_HEIGHT * scale,
+          left * scale, row * cell, (right - left) * scale, cell,
         );
       }
       start = end;
     });
   }
-  context.fillStyle = ink;
-  context.font = `${LINE_HEIGHT * scale}px "${FONT}"`;
+  context.font = `${cell}px "${FONT}"`;
   context.fontKerning = "none";
   context.textRendering = "geometricPrecision";
   result.lines.forEach((line, row) => {
-    context.fillText(line, 0, (row * LINE_HEIGHT + baseline) * scale);
+    if (line === before[row]) return;
+    if (before.length) {
+      context.fillStyle = ground;
+      context.fillRect(0, row * cell, w, cell);
+    }
+    context.fillStyle = ink;
+    context.fillText(line, 0, row * cell + baseline * scale);
   });
 }
 
 function drawTarget(context, w, h) {
-  const { width, height } = result;
+  const { width, height, target } = result;
+  if (!target) return;
   layer.canvas.width = width;
   layer.canvas.height = height;
   const image = layer.createImageData(width, height);
   const pixels = new Uint32Array(image.data.buffer);
   const flip = settings.dark ? 0 : 255;
-  engine.target(width).forEach((value, i) => {
+  target.forEach((value, i) => {
     const shade = Math.min(255, value * 400) ^ flip;
     pixels[i] = 0xff000000 | (shade * 0x010101);
   });
@@ -291,34 +328,39 @@ function drawTarget(context, w, h) {
 
 function report() {
   const median = (values) => values.sort((a, b) => a - b)[values.length >> 1];
-  const steps = Object.keys(STEPS).map((_, i) => median(samples.map((m) => m[i + 1] - m[i])));
-  const total = median(samples.map((m) => m.at(-1) - m[0]));
-  [...steps, total].forEach((time, i) => {
+  const steps = STEPS.map((_, i) => median(samples.map(({ times }) => times[i])));
+  const total = steps.at(-1);
+  steps.forEach((time, i) => {
     const [, bar, value] = $("meter").children[i].children;
     bar.firstChild.style.width = `${Math.min(100, (time / Math.max(total, 1000 / 30)) * 100)}%`;
     value.textContent = `${time.toFixed(1)} ms`;
   });
   const parts = [`${result.width}×${result.height}の絵から${result.placed.length / 2}文字`];
   if (source.live && samples.length > 1) {
-    const span = samples.at(-1)[0] - samples[0][0];
+    const span = samples.at(-1).shown - samples[0].shown;
     parts.push(`1秒に${Math.round(((samples.length - 1) / span) * 1000)}フレーム`);
   }
+  if (result.parts > 1) parts.push(`${result.parts}つに分けて変換`);
   if (videoFrames.shown) {
     parts.push(`動画の${videoFrames.shown}フレームのうち${videoFrames.converted}フレームを変換`);
   }
   $("rate").textContent = parts.join("、");
 }
 
-function explain(event) {
-  if (result?.engine !== engine) return;
+async function explain(event) {
+  if (result?.version !== version) return;
   if (settings.style === "ramp") {
     $("why").textContent = "「明るさだけ」では、マスの平均の濃さしか見ていません。";
     $("choices").replaceChildren();
     return;
   }
   const box = paper.getBoundingClientRect();
-  const x = ((event.clientX - box.left) / box.width) * result.width;
-  const row = Math.floor(((event.clientY - box.top) / box.height) * result.rowEnds.length);
+  const [across, down] = [event.clientX - box.left, event.clientY - box.top];
+  setPaused(true);
+  while (source && (inFlight || dirty)) await new Promise(requestAnimationFrame);
+  if (!source || result?.version !== version) return;
+  const x = (across / box.width) * result.width;
+  const row = Math.floor((down / box.height) * result.rowEnds.length);
   const end = result.rowEnds[row];
   let index = -1;
   for (let i = row ? result.rowEnds[row - 1] : 0; i < end; i++) {
@@ -331,9 +373,8 @@ function explain(event) {
     $("choices").replaceChildren();
     return;
   }
-  setPaused(true);
-  const chosen = engine.chars[result.placed[index * 2]];
-  const list = engine.candidates(row, result.placed[index * 2 + 1], 6);
+  const chosen = pool.chars[result.placed[index * 2]];
+  const list = await pool.candidates(row, result.placed[index * 2 + 1], 6);
   const top = list[0];
   const spoken = (ch) => ({ " ": "半角スペース", "\u3000": "全角スペース" })[ch] ?? ch;
   $("why").textContent =
@@ -363,6 +404,7 @@ function setPaused(paused) {
   $("pause").setAttribute("aria-pressed", paused);
   $("pause").textContent = paused ? "動かす" : "止める";
   if (!paused) samples = [];
+  if (paused && result?.version === version) show();
   if (!source?.video) return;
   if (paused) {
     source.video.pause();
@@ -524,5 +566,6 @@ function bind() {
   addEventListener("resize", () => (dirty = true));
 }
 
+const spawn = () => new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
 const photoUrl = new URL("./astronaut.jpg", import.meta.url).href;
 start().catch((error) => say(`始められませんでした。${error.message}`));

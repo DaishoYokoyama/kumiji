@@ -24,17 +24,21 @@ if (single > 0) {
   const files = ["kumiji.wasm", "aa-lattice-gothic.woff2", "glyphs.txt"];
   const contents = await Promise.all(files.map((name) => read(name, "base64")));
   const embedded = Object.fromEntries(files.map((name, i) => [`./${name}`, contents[i]]));
+  const strip = (code) => code.replaceAll(/^import .*\n/gm, "").replaceAll(/^export /gm, "");
   const scope = async (name, names) => {
-    const code = (await read(name, "utf8")).replaceAll(/^export /gm, "");
+    const code = strip(await read(name, "utf8"));
     return `const ${names} = (() => {\n${code}\nreturn ${names.replace(/^\w+$/, "{ cat, solid, picture, movie }")};\n})();`;
   };
-  const demo = (await read("demo.js", "utf8"))
-    .replaceAll(/^import .*\n/gm, "")
+  const parts = await Promise.all(["engine.js", "pool.js", "worker.js"].map((name) => read(name, "utf8")));
+  const worker = `const spawn = () => new Worker(URL.createObjectURL(new Blob([${JSON.stringify(strip(parts.join("\n")))}], { type: "text/javascript" })));`;
+  const demo = strip(await read("demo.js", "utf8"))
     .replace(/async function bytes[^]*?\n}\n/, "const bytes = async (path) => Uint8Array.from(atob(embedded[path]), (c) => c.charCodeAt(0)).buffer;\n")
+    .replace(/const spawn = .*/, () => worker)
     .replace(/const photoUrl = .*/, `const photoUrl = "data:image/jpeg;base64,${await read("astronaut.jpg", "base64")}";`);
   const script = [
     `const embedded = ${JSON.stringify(embedded)};`,
-    await scope("engine.js", "{ AaEngine, DEFAULTS, sheetFromFont }"),
+    await scope("engine.js", "{ AaEngine, DEFAULTS, sheetFromFont, toLines }"),
+    await scope("pool.js", "{ AaPool, Race }"),
     await scope("scenes.js", "scenes"),
     demo,
   ].join("\n");
