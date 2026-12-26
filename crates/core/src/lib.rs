@@ -158,6 +158,7 @@ impl Engine {
     /// [`Engine::convert`] のうち、`parts` 行ごとに `part` 行目だけを変換する。ほかの行は空にする。
     ///
     /// `part` を変えたエンジンを別々のスレッドで動かし、行を集めると、1つで変換したのと同じになる。
+    /// 動画では、エンジンごとに `part` と `parts` を変えずに全部のフレームを渡す。
     pub fn convert_part(
         &mut self,
         luma: &[u8],

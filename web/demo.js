@@ -32,7 +32,6 @@ const MOST_IN_FLIGHT = 2;
 const $ = (id) => document.getElementById(id);
 const paper = $("paper");
 const stage = $("stage");
-// 大きい動画は、CPUとGPUのどちらで縮めて読むのが速いかが端末で変わる。
 const readers = [true, false].map((willReadFrequently) =>
   document.createElement("canvas").getContext("2d", { willReadFrequently }),
 );
@@ -299,15 +298,27 @@ function show() {
   context.font = `${cell}px "${FONT}"`;
   context.fontKerning = "none";
   context.textRendering = "geometricPrecision";
-  result.lines.forEach((line, row) => {
-    if (line === before[row]) return;
+  const { lines } = result;
+  // 字形は行の枠から少しはみ出すので、隣の行も描き直す。
+  const spill = Math.ceil(cell / 4);
+  for (let first = 0, last; first < lines.length; first = last + 1) {
+    last = first;
+    if (lines[first] === before[first]) continue;
+    while (last + 1 < lines.length && lines[last + 1] !== before[last + 1]) last++;
+    context.save();
+    context.beginPath();
+    context.rect(0, first * cell - spill, w, (last + 1 - first) * cell + spill * 2);
+    context.clip();
     if (before.length) {
       context.fillStyle = ground;
-      context.fillRect(0, row * cell, w, cell);
+      context.fillRect(0, 0, w, h);
     }
     context.fillStyle = ink;
-    context.fillText(line, 0, row * cell + baseline * scale);
-  });
+    for (let row = Math.max(0, first - 1); row <= Math.min(last + 1, lines.length - 1); row++) {
+      context.fillText(lines[row], 0, row * cell + baseline * scale);
+    }
+    context.restore();
+  }
 }
 
 function drawTarget(context, w, h) {
@@ -374,7 +385,14 @@ async function explain(event) {
     return;
   }
   const chosen = pool.chars[result.placed[index * 2]];
-  const list = await pool.candidates(row, result.placed[index * 2 + 1], 6);
+  let list;
+  try {
+    list = await pool.candidates(row, result.placed[index * 2 + 1], 6);
+  } catch (error) {
+    $("why").textContent = `候補を調べられませんでした。${error.message}`;
+    $("choices").replaceChildren();
+    return;
+  }
   const top = list[0];
   const spoken = (ch) => ({ " ": "半角スペース", "\u3000": "全角スペース" })[ch] ?? ch;
   $("why").textContent =

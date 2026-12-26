@@ -1,4 +1,3 @@
-// 1枚の変換を複数のワーカーで分担する。ワーカーを作れない所では、呼び出し元のスレッドで同じように動く。
 import { AaEngine, toLines } from "./engine.js";
 
 export class Race {
@@ -12,7 +11,6 @@ export class Race {
   pick() {
     const untried = this.#times.findIndex((times) => times.length < Race.#TRIALS);
     if (untried >= 0) return untried;
-    // 最初の数回は、wasmの最適化が済んでいないぶん遅い。
     const fastest = this.#times.map((times) => Math.min(...times));
     return fastest.indexOf(Math.min(...fastest));
   }
@@ -66,9 +64,10 @@ export class AaPool {
   static async create({ wasm, sheet, spawn, size = defaultSize() }) {
     let members = [];
     try {
-      members = Array.from({ length: size }, () => remote(spawn()));
+      while (members.length < size) members.push(remote(spawn()));
       await Promise.all(members.map((member) => member.ask("load", { wasm })));
-    } catch {
+    } catch (error) {
+      console.warn("ワーカーを使わずに変換します", error);
       members.forEach((member) => member.close());
       members = [local()];
       await members[0].ask("load", { wasm });
@@ -82,7 +81,6 @@ export class AaPool {
     return this.#members.length;
   }
 
-  /** 文字の見本を替える。 */
   async use(sheet) {
     const answers = await Promise.all(this.#members.map((member) => member.ask("use", { sheet })));
     this.chars = answers[0].chars;
@@ -97,7 +95,6 @@ export class AaPool {
   async convert(pixels, width, height, options = {}, withTarget = false) {
     const key = `${width}x${height} ${options.style}`;
     if (!this.#races.has(key)) this.#races.set(key, new Race(this.size));
-    // 遅いコアに割り当てられると、分けるほど遅くなることがある。
     const race = this.#races.get(key);
     const parts = race.pick() + 1;
     this.#shared = parts;
@@ -178,8 +175,8 @@ function remote(worker) {
           reject(broken);
           return;
         }
-        waiting.push({ resolve, reject });
         worker.postMessage({ action, input }, transfer);
+        waiting.push({ resolve, reject });
       }),
     close() {
       worker.terminate();

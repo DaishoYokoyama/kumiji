@@ -427,7 +427,6 @@ mod tests {
         Sheet::new(HEIGHT, glyphs, &coverage).unwrap()
     }
 
-    /// 文字そのものを絵にする。点数が上限に近くなり、上限の見積もりの誤りが表に出る。
     fn stamp_glyphs(sheet: &Sheet, strip: &mut Vec<f32>, width: usize, random: &mut Random) {
         strip.fill(0.0);
         let mut x = 0;

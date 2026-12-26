@@ -4,13 +4,9 @@ use crate::Sheet;
 use crate::filter::{add_scaled, blur, gaussian};
 use crate::target::MATCH_SIGMA;
 
-/// 縦の基底の数。
 pub const DOWN: usize = 8;
-/// 横の基底の数。
 pub const ACROSS: usize = 7;
-/// 縦と横の基底の組の数。
 pub const RANK: usize = DOWN * ACROSS;
-/// 組を選ぶときに使う成分の数。
 const GUIDE_RANK: usize = DOWN * 4;
 pub const LANES: usize = 8;
 
@@ -229,7 +225,6 @@ impl Guide {
     }
 }
 
-/// 形の似たものどうしを、[`LANES`] 個までの組にする。
 fn alike(shapes: &[Shape]) -> Vec<Vec<Shape>> {
     let mut left = shapes.to_vec();
     let mut groups = Vec::new();
