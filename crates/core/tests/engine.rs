@@ -342,6 +342,23 @@ fn ramp_follows_brightness_and_contrast() {
 }
 
 #[test]
+fn parts_add_up_to_the_whole_picture() {
+    let options = Options { style: Style::Tone, stability: 0.3, ..Options::default() };
+    let mut whole = Engine::new(sheet(true));
+    let mut parts = [0, 1, 2].map(|_| Engine::new(sheet(true)));
+    for seed in [5, 5, 6] {
+        let picture = noise(60 * HEIGHT * 5, seed);
+        let expected = whole.convert(&picture, 60, &options);
+        for (part, engine) in parts.iter_mut().enumerate() {
+            let art = engine.convert_part(&picture, 60, &options, part, 3);
+            for (row, (found, expected)) in art.rows().zip(expected.rows()).enumerate() {
+                assert_eq!(found, if row % 3 == part { expected } else { &[] }, "{row}");
+            }
+        }
+    }
+}
+
+#[test]
 fn more_whitespace_leaves_more_paper() {
     let picture = noise(120 * HEIGHT * 3, 5);
     let mut engine = Engine::new(sheet(true));

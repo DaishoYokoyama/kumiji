@@ -1,5 +1,5 @@
 use crate::Options;
-use crate::filter::{blur, gaussian};
+use crate::filter::{blur, gaussian, larger};
 
 const LINE_SIGMA: f32 = 1.4;
 const SURROUND_SIGMA: f32 = 2.4;
@@ -214,11 +214,6 @@ impl Lines {
 }
 
 const NONE: u32 = u32::MAX;
-
-/// `f32::max` と違い、wasmでもSIMDの命令になる。
-fn larger(a: f32, b: f32) -> f32 {
-    if b > a { b } else { a }
-}
 
 fn root(strokes: &mut [Stroke], mut label: u32) -> u32 {
     while strokes[label as usize].parent != label {

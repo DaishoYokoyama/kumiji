@@ -92,9 +92,15 @@ pub extern "C" fn session_levels(session: &mut Session) -> *mut f32 {
     session.levels.as_mut_ptr()
 }
 
-/// 書き込まれた画素を変換し、置いた文字の数を返す。
+/// 書き込まれた画素の、`parts` 行ごとに `part` 行目を変換し、置いた文字の数を返す。
 #[unsafe(no_mangle)]
-pub extern "C" fn session_convert(session: &mut Session, style: u32, invert: bool) -> usize {
+pub extern "C" fn session_convert(
+    session: &mut Session,
+    style: u32,
+    invert: bool,
+    part: usize,
+    parts: usize,
+) -> usize {
     let style = match style {
         0 => Style::Line,
         1 => Style::Tone,
@@ -114,7 +120,7 @@ pub extern "C" fn session_convert(session: &mut Session, style: u32, invert: boo
         stability,
         invert,
     };
-    session.engine.convert(&session.luma, session.width, &options).placed().len()
+    session.engine.convert_part(&session.luma, session.width, &options, part, parts).placed().len()
 }
 
 #[unsafe(no_mangle)]

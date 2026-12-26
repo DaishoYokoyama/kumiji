@@ -61,14 +61,16 @@ export class AaEngine {
     return new Uint8ClampedArray(this.#wasm.memory.buffer, pointer, width * height * 4);
   }
 
-  convert(options = {}) {
+  /** part と parts を渡すと、parts 行ごとに part 行目だけを変換する。ほかの行は空になる。 */
+  convert(options = {}, part = 0, parts = 1) {
     const wasm = this.#wasm;
     const session = this.#session;
     const pick = (name) => options[name] ?? DEFAULTS[name];
     new Float32Array(wasm.memory.buffer, wasm.session_levels(session), LEVELS.length).set(
       LEVELS.map(pick),
     );
-    const count = wasm.session_convert(session, STYLES[pick("style")], pick("invert"));
+    const style = STYLES[pick("style")];
+    const count = wasm.session_convert(session, style, pick("invert"), part, parts);
     return {
       placed: new Uint32Array(wasm.memory.buffer, wasm.session_placed(session), count * 2),
       rowEnds: new Uint32Array(
@@ -102,19 +104,23 @@ export class AaEngine {
   }
 
   /** 結果を行ごとの文字列にする。 */
-  lines({ placed, rowEnds }) {
-    let start = 0;
-    return Array.from(rowEnds, (end) => {
-      let line = "";
-      for (; start < end; start++) line += this.chars[placed[start * 2]];
-      return line;
-    });
+  lines(result) {
+    return toLines(this.chars, result);
   }
 
   free() {
     if (this.#session) this.#wasm.session_free(this.#session);
     this.#session = 0;
   }
+}
+
+export function toLines(chars, { placed, rowEnds }) {
+  let start = 0;
+  return Array.from(rowEnds, (end) => {
+    let line = "";
+    for (; start < end; start++) line += chars[placed[start * 2]];
+    return line;
+  });
 }
 
 /**

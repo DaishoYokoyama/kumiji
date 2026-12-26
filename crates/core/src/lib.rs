@@ -152,6 +152,20 @@ impl Engine {
     /// 高さは [`Sheet::height`] の倍数に切り捨てる。大きさが前回と同じなら、
     /// `stability` のぶんだけ前回の結果を保つ。
     pub fn convert(&mut self, luma: &[u8], width: usize, options: &Options) -> &Art {
+        self.convert_part(luma, width, options, 0, 1)
+    }
+
+    /// [`Engine::convert`] のうち、`parts` 行ごとに `part` 行目だけを変換する。ほかの行は空にする。
+    ///
+    /// `part` を変えたエンジンを別々のスレッドで動かし、行を集めると、1つで変換したのと同じになる。
+    pub fn convert_part(
+        &mut self,
+        luma: &[u8],
+        width: usize,
+        options: &Options,
+        part: usize,
+        parts: usize,
+    ) -> &Art {
         let options = &options.in_range();
         let row_height = self.sheet.height();
         let rows = luma.len().checked_div(width * row_height).unwrap_or(0);
@@ -171,6 +185,10 @@ impl Engine {
         let ink = self.solver.basis().densest_ink();
         self.target.prepare(&luma[..width * height], width, options, ink, keep);
         for row in 0..rows {
+            if row % parts != part {
+                self.art.row_ends.push(self.art.placed.len());
+                continue;
+            }
             let strip = &self.target.map()[row * row_height * width..][..row_height * width];
             if options.style == Style::Ramp {
                 ramp::fill_row(

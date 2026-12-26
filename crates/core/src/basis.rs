@@ -4,44 +4,66 @@ use crate::Sheet;
 use crate::filter::{add_scaled, blur, gaussian};
 use crate::target::MATCH_SIGMA;
 
-pub const VERTICAL_RANK: usize = 8;
-pub const RANK: usize = 40;
-pub const STEP: usize = 8;
-pub const STEPS: usize = RANK / STEP;
+/// 縦の基底の数。
+pub const DOWN: usize = 8;
+/// 横の基底の数。
+pub const ACROSS: usize = 7;
+/// 縦と横の基底の組の数。
+pub const RANK: usize = DOWN * ACROSS;
+/// 組を選ぶときに使う成分の数。
+const GUIDE_RANK: usize = DOWN * 4;
 pub const LANES: usize = 8;
 
-/// 全文字の形を、少ない数の基底画像の重み付き和で表したもの。横は隣り合う2列をまとめて扱う。
+/// 全文字の形を、縦の基底と横の基底の積の重み付き和で表したもの。横は隣り合う2列をまとめて扱う。
 pub struct Basis {
     /// `[行][縦の基底]`。
-    pub vertical: Vec<[f32; VERTICAL_RANK]>,
-    /// `[列の組 * VERTICAL_RANK + 縦の基底][基底]`。
-    pub horizontal: Vec<[f32; RANK]>,
+    pub vertical: Vec<[f32; DOWN]>,
+    /// 横の基底。`[列の組 / 2][横の基底][列の組 % 2]`。1は [`WEIGHT_ONE`]。
+    pub horizontal: Vec<[[i16; 2]; ACROSS]>,
     pub classes: Vec<Class>,
     pub blocks: Vec<Block>,
+    /// `[i]` は、`i * LANES` 番目からの [`Block`] をまとめたもの。
+    pub guides: Vec<Guide>,
+    /// 係数の1を表す整数。
+    pub scale: f32,
     ink: Vec<f32>,
 }
 
-/// 送り幅が同じ文字の集まり。`blocks` は形の大きさ（二乗和の平方根）の順に並ぶ。
+/// 送り幅が同じ文字の集まり。
 pub struct Class {
     pub advance: usize,
+    pub blank: Option<u16>,
+    /// 空白のほかで、形の二乗和がいちばん小さい文字。
+    pub lightest: Option<(u16, f32)>,
+    /// 空白のほかの文字。
     pub blocks: Range<usize>,
 }
 
+/// 送り幅が同じで、形の似た文字の組。足りない所には、最後の文字をくり返して入れる。
 pub struct Block {
     pub glyphs: [u16; LANES],
     pub energy: [f32; LANES],
-    pub marks: [f32; LANES],
-    pub coefficients: [[f32; LANES]; RANK],
-    /// `[i]` は、`(i + 1) * STEP` 番目から後ろの係数の、二乗和の平方根。
-    pub rest: [[f32; LANES]; STEPS],
-    pub smallest: f32,
-    pub largest: f32,
+    /// `[成分の組][文字 * 2 + 組の中の番号]`。
+    pub coefficients: [[i16; LANES * 2]; RANK / 2],
 }
 
+/// 文字の組ごとの、形の平均とばらつき。
+pub struct Guide {
+    pub coefficients: [[i16; LANES * 2]; GUIDE_RANK / 2],
+    /// 平均の形の二乗和。
+    pub energy: [f32; LANES],
+    /// 平均からいちばん離れた文字までの距離。
+    pub radius: [f32; LANES],
+    /// 基底で表せない分の二乗和の、組の中での最小。
+    pub unseen: [f32; LANES],
+}
+
+#[derive(Clone, Copy)]
 struct Shape {
     glyph: usize,
     energy: f32,
-    pairs: Vec<f32>,
+    /// `縦の基底 + 横の基底 * DOWN` の順。
+    parts: [f32; RANK],
 }
 
 impl Basis {
@@ -53,7 +75,7 @@ impl Basis {
         let kernel = gaussian(MATCH_SIGMA);
         let mut blurred = Vec::new();
         let mut ink = Vec::new();
-        let shapes: Vec<Shape> = sheet
+        let (energies, halves): (Vec<f32>, Vec<Vec<f32>>) = sheet
             .glyphs()
             .iter()
             .enumerate()
@@ -63,85 +85,90 @@ impl Basis {
                     sheet.coverage(index).iter().map(|&value| value as f32 / 255.0).collect();
                 ink.push(coverage.iter().sum::<f32>() / coverage.len() as f32);
                 blur(&coverage, advance, &kernel, false, &mut blurred);
-                let mut shape = vec![0.0; height * pairs];
-                for (from, to) in blurred.chunks_exact(advance).zip(shape.chunks_exact_mut(pairs)) {
+                let mut halved = vec![0.0; height * pairs];
+                for (from, to) in blurred.chunks_exact(advance).zip(halved.chunks_exact_mut(pairs))
+                {
                     for (pair, to) in from.chunks(2).zip(to) {
                         *to = pair.iter().sum::<f32>() * 0.5;
                     }
                 }
-                let energy = blurred.iter().map(|value| value * value).sum();
-                Shape { glyph: index, energy, pairs: shape }
+                (blurred.iter().map(|value| value * value).sum::<f32>(), halved)
             })
-            .collect();
+            .unzip();
 
-        let columns = shapes.iter().flat_map(|shape| {
-            (0..pairs).map(|x| (0..height).map(|y| shape.pairs[y * pairs + x]).collect())
+        let columns = halves.iter().flat_map(|half| {
+            (0..pairs).map(|x| (0..height).map(|y| half[y * pairs + x]).collect())
         });
-        let vertical = principal_axes(columns, height, VERTICAL_RANK);
-        let reduced: Vec<Vec<f32>> = shapes
+        let vertical = principal_axes(columns, height, DOWN);
+        let reduced: Vec<Vec<Vec<f32>>> = halves
             .iter()
-            .map(|shape| {
-                let mut reduced = vec![0.0; pairs * VERTICAL_RANK];
-                for (axis, out) in vertical.iter().zip(reduced.chunks_exact_mut(pairs)) {
-                    for (line, &weight) in shape.pairs.chunks_exact(pairs).zip(axis) {
-                        add_scaled(out, line, weight);
+            .map(|half| {
+                let reduce = |axis: &Vec<f32>| {
+                    let mut line = vec![0.0; pairs];
+                    for (row, &weight) in half.chunks_exact(pairs).zip(axis) {
+                        add_scaled(&mut line, row, weight);
                     }
-                }
-                reduced
+                    line
+                };
+                vertical.iter().map(reduce).collect()
             })
             .collect();
-        let axes = principal_axes(reduced.iter().cloned(), pairs * VERTICAL_RANK, RANK);
+        let horizontal = principal_axes(reduced.iter().flatten().cloned(), pairs, ACROSS);
 
+        let parts: Vec<[f32; RANK]> = reduced
+            .iter()
+            .map(|lines| {
+                std::array::from_fn(|i| match (horizontal.get(i / DOWN), lines.get(i % DOWN)) {
+                    (Some(axis), Some(line)) => dot(axis, line),
+                    _ => 0.0,
+                })
+            })
+            .collect();
+        let longest = parts.iter().map(|part| dot(part, part).sqrt()).fold(0.0, f32::max);
+        let scale = LONGEST / longest.max(1e-6);
         let at = |axes: &[Vec<f32>], axis: usize, i: usize| axes.get(axis).map_or(0.0, |a| a[i]);
         let mut basis = Self {
             vertical: (0..height)
                 .map(|y| std::array::from_fn(|axis| at(&vertical, axis, y)))
                 .collect(),
-            horizontal: (0..pairs * VERTICAL_RANK)
-                .map(|i| {
-                    let (pair, axis) = (i / VERTICAL_RANK, i % VERTICAL_RANK);
-                    std::array::from_fn(|k| at(&axes, k, axis * pairs + pair))
+            horizontal: (0..pairs.div_ceil(2))
+                .map(|two| {
+                    std::array::from_fn(|axis| {
+                        [0, 1].map(|side| {
+                            let line = horizontal.get(axis);
+                            let weight = line.and_then(|line| line.get(two * 2 + side));
+                            (weight.copied().unwrap_or(0.0) * WEIGHT_ONE).round() as i16
+                        })
+                    })
                 })
                 .collect(),
             classes: Vec::new(),
             blocks: Vec::new(),
+            guides: Vec::new(),
+            scale,
             ink,
         };
-        let mut shapes: Vec<Shape> =
-            shapes.into_iter().filter(|shape| Some(shape.glyph) != skip).collect();
+        let mut shapes: Vec<Shape> = (energies.into_iter().zip(parts).enumerate())
+            .map(|(glyph, (energy, parts))| Shape { glyph, energy, parts })
+            .filter(|shape| Some(shape.glyph) != skip)
+            .collect();
         let advance = |shape: &Shape| sheet.glyphs()[shape.glyph].advance as usize;
         shapes.sort_by(|a, b| advance(a).cmp(&advance(b)).then(a.energy.total_cmp(&b.energy)));
+        let mut groups = Vec::new();
         for class in shapes.chunk_by(|a, b| advance(a) == advance(b)) {
-            let start = basis.blocks.len();
-            for members in class.chunks(LANES) {
-                let mut block = Block {
-                    glyphs: [0; LANES],
-                    energy: [f32::INFINITY; LANES],
-                    marks: [0.0; LANES],
-                    coefficients: [[0.0; LANES]; RANK],
-                    rest: [[0.0; LANES]; STEPS],
-                    smallest: members[0].energy.sqrt(),
-                    largest: members[members.len() - 1].energy.sqrt(),
-                };
-                for (lane, shape) in members.iter().enumerate() {
-                    block.glyphs[lane] = shape.glyph as u16;
-                    block.energy[lane] = shape.energy;
-                    block.marks[lane] = (shape.energy > 0.0) as u32 as f32;
-                    for (axis, row) in axes.iter().zip(&mut block.coefficients) {
-                        // 組の平均どうしの積は2列ぶんの積の半分になるので、絵の側は2列の和で持つ。
-                        row[lane] = dot(axis, &reduced[shape.glyph]);
-                    }
-                    let lengths = rest_lengths(&block.coefficients.map(|row| row[lane]));
-                    for (rest, length) in block.rest.iter_mut().zip(&lengths[1..]) {
-                        rest[lane] = *length;
-                    }
-                }
-                basis.blocks.push(block);
-            }
-            basis
-                .classes
-                .push(Class { advance: advance(&class[0]), blocks: start..basis.blocks.len() });
+            let (blanks, marks) =
+                class.split_at(class.partition_point(|shape| shape.energy <= 0.0));
+            let start = groups.len();
+            groups.extend(alike(marks));
+            basis.classes.push(Class {
+                advance: advance(&class[0]),
+                blank: blanks.first().map(|shape| shape.glyph as u16),
+                lightest: marks.first().map(|shape| (shape.glyph as u16, shape.energy)),
+                blocks: start..groups.len(),
+            });
         }
+        basis.blocks = groups.iter().map(|members| Block::new(members, scale)).collect();
+        basis.guides = groups.chunks(LANES).map(|groups| Guide::new(groups, scale)).collect();
         basis
     }
 
@@ -154,15 +181,81 @@ impl Basis {
     }
 }
 
-/// `[i]` は、`i * STEP` 番目から後ろの二乗和の平方根。
-pub fn rest_lengths(values: &[f32; RANK]) -> [f32; STEPS + 1] {
-    let mut lengths = [0.0; STEPS + 1];
-    let mut sum = 0.0;
-    for (length, step) in lengths.iter_mut().zip(values.as_chunks::<STEP>().0).rev() {
-        sum += step.iter().map(|value| value * value).sum::<f32>();
-        *length = sum.sqrt();
+/// 係数の列のいちばん長いものを、整数でこの長さにそろえる。i16 の列 [`RANK`] 個との内積が
+/// i32 に収まる。
+const LONGEST: f32 = 4096.0;
+pub const WEIGHT_ONE: f32 = 4096.0;
+
+fn quantize<const N: usize>(parts: [&[f32; RANK]; LANES], scale: f32) -> [[i16; LANES * 2]; N] {
+    std::array::from_fn(|pair| {
+        std::array::from_fn(|i| (parts[i / 2][pair * 2 + i % 2] * scale).round() as i16)
+    })
+}
+
+impl Block {
+    fn new(members: &[Shape], scale: f32) -> Self {
+        let members: [&Shape; LANES] =
+            std::array::from_fn(|lane| &members[lane.min(members.len() - 1)]);
+        Self {
+            glyphs: members.map(|shape| shape.glyph as u16),
+            energy: members.map(|shape| shape.energy),
+            coefficients: quantize(members.map(|shape| &shape.parts), scale),
+        }
     }
-    lengths
+}
+
+impl Guide {
+    fn new(groups: &[Vec<Shape>], scale: f32) -> Self {
+        let groups: [&Vec<Shape>; LANES] =
+            std::array::from_fn(|lane| &groups[lane.min(groups.len() - 1)]);
+        let means = groups.map(|group| mean(group));
+        let far = |lane: usize| {
+            let far = groups[lane].iter().map(|shape| distance(&shape.parts, &means[lane]));
+            (2.0 * far.fold(0.0, f32::max)).sqrt()
+        };
+        let unseen = |group: &Vec<Shape>| {
+            let unseen =
+                group.iter().map(|shape| shape.energy - 2.0 * dot(&shape.parts, &shape.parts));
+            unseen.fold(f32::INFINITY, f32::min)
+        };
+        Self {
+            coefficients: quantize(std::array::from_fn(|lane| &means[lane]), scale),
+            energy: std::array::from_fn(|lane| {
+                2.0 * dot(&means[lane][..GUIDE_RANK], &means[lane][..GUIDE_RANK])
+            }),
+            radius: std::array::from_fn(far),
+            unseen: groups.map(unseen),
+        }
+    }
+}
+
+/// 形の似たものどうしを、[`LANES`] 個までの組にする。
+fn alike(shapes: &[Shape]) -> Vec<Vec<Shape>> {
+    let mut left = shapes.to_vec();
+    let mut groups = Vec::new();
+    while !left.is_empty() {
+        let mut from = |center: [f32; RANK]| {
+            left.sort_by(|a, b| {
+                distance(&a.parts, &center).total_cmp(&distance(&b.parts, &center))
+            });
+            (left[0], left[left.len() - 1])
+        };
+        let center = mean(shapes);
+        let (_, farthest) = from(center);
+        from(farthest.parts);
+        groups.push(left.drain(..left.len().min(LANES)).collect());
+    }
+    groups
+}
+
+fn mean(shapes: &[Shape]) -> [f32; RANK] {
+    std::array::from_fn(|i| {
+        shapes.iter().map(|shape| shape.parts[i]).sum::<f32>() / shapes.len() as f32
+    })
+}
+
+fn distance(a: &[f32; RANK], b: &[f32; RANK]) -> f32 {
+    a.iter().zip(b).map(|(a, b)| (a - b) * (a - b)).sum()
 }
 
 fn dot(a: &[f32], b: &[f32]) -> f32 {

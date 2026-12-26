@@ -11,6 +11,11 @@ pub fn gaussian(sigma: f32) -> Vec<f32> {
     half
 }
 
+/// `f32::max` と違い、wasmでもSIMDの命令になる。
+pub fn larger(a: f32, b: f32) -> f32 {
+    if b > a { b } else { a }
+}
+
 pub fn add_scaled(out: &mut [f32], input: &[f32], weight: f32) {
     for (out, input) in out.iter_mut().zip(input) {
         *out += input * weight;

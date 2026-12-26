@@ -1,6 +1,9 @@
-use crate::basis::{Basis, Block, LANES, RANK, STEP, STEPS, VERTICAL_RANK, rest_lengths};
+use crate::basis::{Basis, Block, Class, DOWN, Guide, LANES, RANK, WEIGHT_ONE};
+use crate::filter::larger;
 use crate::{Placed, Sheet};
 
+/// 組の中のいちばん合う文字が、組の平均より絵に近づく見込み。ばらつきに対する割合。
+const SPREAD: f32 = 0.35;
 const PER_GLYPH: f32 = 1e-3;
 /// `tests/engine.rs` と `examples/optimality.rs` にも同じ値がある。
 const PER_MARK: f32 = 0.4;
@@ -9,11 +12,17 @@ pub struct Solver {
     basis: Basis,
     /// 半角スペースの番号。掲示板は行頭と連続の半角スペースを消すので、別に扱う。
     lone_space: Option<usize>,
-    columns: Vec<[f32; VERTICAL_RANK]>,
+    columns: Vec<[f32; DOWN]>,
+    /// `[x][縦の基底 * 2 + 0か1]` に、`x` と `x + 2` の列を入れたもの。
+    joined: Vec<[i16; DOWN * 2]>,
+    /// `joined` の整数の1が表す大きさ。
+    unit: f32,
     filled: Vec<u32>,
     /// 位置ごとの最良の点数。直前が半角スペースかどうかで2通り。
     best: Vec<[f32; 2]>,
     from: Vec<[(u16, u8); 2]>,
+    /// [`Block`] ごとの、いちばん合う文字の点数の見込み。
+    hopes: Vec<[f32; LANES]>,
     mark_cost: f32,
 }
 
@@ -25,9 +34,12 @@ impl Solver {
             basis: Basis::new(sheet, lone_space),
             lone_space,
             columns: Vec::new(),
+            joined: Vec::new(),
+            unit: 0.0,
             filled: Vec::new(),
             best: Vec::new(),
             from: Vec::new(),
+            hopes: Vec::new(),
             mark_cost: PER_MARK,
         }
     }
@@ -54,8 +66,8 @@ impl Solver {
     ) {
         self.project_columns(strip, width);
         let mark_cost = self.mark_cost;
-        let Self { basis, lone_space, columns, filled, best, from, .. } = self;
-        let reach = basis.horizontal.len() / VERTICAL_RANK * 2;
+        let Self { basis, lone_space, joined, unit, filled, best, from, hopes, .. } = self;
+        let reach = basis.horizontal.len() * 4;
 
         best.clear();
         best.resize(width + 1, [f32::NEG_INFINITY; 2]);
@@ -81,8 +93,10 @@ impl Solver {
             }
 
             let blank = filled[(x + reach).min(width)] == filled[x];
-            let sketch =
-                if blank { Sketch::BLANK } else { Sketch::new(basis.features(&columns[x..])) };
+            let sketch = if blank { Sketch::BLANK } else { basis.sketch(&joined[x..], *unit) };
+            if !blank {
+                basis.guess(&sketch, mark_cost, hopes);
+            }
 
             if let Some(kept) = previous.next_if(|placed| placed.x as usize == x) {
                 let glyph = kept.glyph as usize;
@@ -108,12 +122,10 @@ impl Solver {
                     break;
                 }
                 let floor = best[end][0] - base + PER_GLYPH;
-                let blocks = &basis.blocks[class.blocks.clone()];
                 let found = if blank {
-                    let lightest = -blocks[0].costs(mark_cost)[0];
-                    (lightest > floor).then_some((lightest, blocks[0].glyphs[0]))
+                    class.lightest(mark_cost).filter(|(score, _)| *score > floor)
                 } else {
-                    best_glyph(blocks, &sketch, mark_cost, floor)
+                    basis.best_glyph(class, &sketch, hopes, mark_cost, floor)
                 };
                 if let Some((score, glyph)) = found {
                     best[end][0] = base + score - PER_GLYPH;
@@ -149,15 +161,11 @@ impl Solver {
         count: usize,
     ) -> Vec<(u32, f32)> {
         self.project_columns(strip, width);
-        let sketch = Sketch::new(self.basis.features(&self.columns[x..]));
-        let mut scored: Vec<(u32, f32)> = (self.basis.blocks.iter())
-            .filter_map(|block| {
-                Some((block, block.scores(&sketch, self.mark_cost, f32::NEG_INFINITY)?))
-            })
-            .flat_map(|(block, scores)| block.glyphs.into_iter().zip(scores))
-            .filter(|(_, score)| score.is_finite())
-            .filter(|&(glyph, _)| x + sheet.glyphs()[glyph as usize].advance as usize <= width)
-            .map(|(glyph, score)| (glyph as u32, score))
+        let sketch = self.basis.sketch(&self.joined[x..], self.unit);
+        let mut scored: Vec<(u32, f32)> = (sheet.glyphs().iter().enumerate())
+            .filter(|&(glyph, _)| Some(glyph) != self.lone_space)
+            .filter(|(_, shape)| x + shape.advance as usize <= width)
+            .map(|(glyph, _)| (glyph as u32, self.basis.score(glyph, &sketch, self.mark_cost)))
             .collect();
         scored.sort_by(|a, b| b.1.total_cmp(&a.1));
         scored.truncate(count);
@@ -166,12 +174,11 @@ impl Solver {
 
     /// 縦方向をまとめ、隣り合う2列の和にする。`filled` には、そこまでの空でない列の数を入れる。
     fn project_columns(&mut self, strip: &[f32], width: usize) {
-        let reach = self.basis.horizontal.len() / VERTICAL_RANK * 2;
         self.columns.clear();
-        self.columns.resize(width + reach, [0.0; VERTICAL_RANK]);
+        self.columns.resize(width, [0.0; DOWN]);
         const GROUP: usize = 4;
-        for (group, columns) in self.columns[..width].chunks_mut(GROUP).enumerate() {
-            let mut sums = [[0.0; VERTICAL_RANK]; GROUP];
+        for (group, columns) in self.columns.chunks_mut(GROUP).enumerate() {
+            let mut sums = [[0.0; DOWN]; GROUP];
             for (line, weights) in strip.chunks_exact(width).zip(&self.basis.vertical) {
                 for (sum, &value) in sums.iter_mut().zip(&line[group * GROUP..]) {
                     for (sum, weight) in sum.iter_mut().zip(weights) {
@@ -184,137 +191,194 @@ impl Solver {
         self.filled.clear();
         self.filled.push(0);
         let mut count = 0;
+        let mut largest = [1e-6; DOWN];
         for x in 0..width {
             count += self.columns[x].iter().any(|&value| value != 0.0) as u32;
             self.filled.push(count);
-            let next = self.columns[x + 1];
-            self.columns[x].iter_mut().zip(next).for_each(|(value, next)| *value += next);
+            let next = self.columns.get(x + 1).copied().unwrap_or_default();
+            for ((value, next), most) in self.columns[x].iter_mut().zip(next).zip(&mut largest) {
+                *value += next;
+                *most = larger(*most, value.abs());
+            }
+        }
+
+        self.unit = largest.into_iter().fold(0.0, larger) / i16::MAX as f32;
+        let scale = 1.0 / self.unit;
+        self.joined.clear();
+        self.joined.resize(width + self.basis.horizontal.len() * 4, [0; DOWN * 2]);
+        for (x, column) in self.columns.iter().enumerate() {
+            for (axis, value) in column.iter().enumerate() {
+                let value = (value * scale) as i32 as i16;
+                self.joined[x][axis * 2] = value;
+                if x >= 2 {
+                    self.joined[x - 2][axis * 2 + 1] = value;
+                }
+            }
         }
     }
 }
 
+impl Class {
+    fn lightest(&self, mark_cost: f32) -> Option<(f32, u16)> {
+        let mark = || self.lightest.map(|(glyph, energy)| (-energy - mark_cost, glyph));
+        self.blank.map(|glyph| (0.0, glyph)).or_else(mark)
+    }
+}
+
 impl Basis {
-    fn features(&self, columns: &[[f32; VERTICAL_RANK]]) -> [f32; RANK] {
-        let mut features = [0.0; RANK];
-        for (column, weights) in
-            columns.iter().step_by(2).zip(self.horizontal.as_chunks::<VERTICAL_RANK>().0)
-        {
-            if column.iter().fold(true, |blank, &value| blank & (value == 0.0)) {
-                continue;
+    /// `joined` は、いちばん左の列から始める。
+    fn sketch(&self, joined: &[[i16; DOWN * 2]], unit: f32) -> Sketch {
+        // 送り幅が Sheet::MAX_SIDE 以下なら、和がi16に収まる。
+        const SHIFT: u32 = 15;
+        let mut features = [0; RANK];
+        for (axis, line) in features.as_chunks_mut::<DOWN>().0.iter_mut().enumerate() {
+            let mut sums = [0; DOWN];
+            for (columns, weights) in joined.iter().step_by(4).zip(&self.horizontal) {
+                add_products(&mut sums, columns, weights[axis]);
             }
-            for (&value, weights) in column.iter().zip(weights) {
-                for (feature, weight) in features.iter_mut().zip(weights) {
-                    *feature += value * weight;
-                }
+            *line = sums.map(|sum| (sum >> SHIFT) as i16);
+        }
+        let one = unit * (1 << SHIFT) as f32 / WEIGHT_ONE;
+        let mut squares = [0.0; DOWN];
+        for line in features.as_chunks::<DOWN>().0 {
+            for (sum, &value) in squares.iter_mut().zip(line) {
+                *sum += value as f32 * value as f32;
             }
         }
-        features
+        Sketch {
+            features,
+            unit: 2.0 * one / self.scale,
+            energy: squares.iter().sum::<f32>() * one * one / 2.0,
+        }
+    }
+
+    fn guess(&self, sketch: &Sketch, mark_cost: f32, hopes: &mut Vec<[f32; LANES]>) {
+        hopes.clear();
+        hopes.extend(self.guides.iter().map(|guide| guide.hopes(sketch, mark_cost)));
     }
 
     fn score(&self, glyph: usize, sketch: &Sketch, mark_cost: f32) -> f32 {
         self.blocks
             .iter()
             .find_map(|block| {
-                let lane = (0..LANES).find(|&lane| {
-                    block.glyphs[lane] as usize == glyph && block.energy[lane].is_finite()
-                })?;
-                block.scores(sketch, mark_cost, f32::NEG_INFINITY).map(|scores| scores[lane])
+                let lane = block.glyphs.iter().position(|&other| other as usize == glyph)?;
+                Some(block.scores(sketch, mark_cost)[lane])
             })
-            .unwrap_or(f32::NEG_INFINITY)
+            .unwrap_or(0.0)
+    }
+
+    fn best_glyph(
+        &self,
+        class: &Class,
+        sketch: &Sketch,
+        hopes: &[[f32; LANES]],
+        mark_cost: f32,
+        floor: f32,
+    ) -> Option<(f32, u16)> {
+        let mut found = (floor, u16::MAX);
+        if let Some(glyph) = class.blank.filter(|_| floor < 0.0) {
+            found = (0.0, glyph);
+        }
+        let blocks = &self.blocks[class.blocks.clone()];
+        let hopes = &hopes.as_flattened()[class.blocks.clone()];
+        let mut first = 0;
+        for (block, hope) in hopes.iter().enumerate() {
+            if *hope > hopes[first] {
+                first = block;
+            }
+        }
+        if hopes.get(first).is_some_and(|hope| *hope > found.0) {
+            blocks[first].improve(sketch, mark_cost, &mut found);
+            for (block, (members, hope)) in blocks.iter().zip(hopes).enumerate() {
+                if *hope > found.0 && block != first {
+                    members.improve(sketch, mark_cost, &mut found);
+                }
+            }
+        }
+        (found.0 > floor).then_some(found)
     }
 }
 
-/// ある位置から先の絵を基底に分解したもの。点数の式に合わせて、どれも2倍してある。
+/// ある位置から先の絵を基底に分解したもの。点数の式に合わせて、2倍してある。
 struct Sketch {
-    doubled: [f32; RANK],
-    /// `[i]` は、`i * STEP` 番目から後ろの成分の大きさ。
-    rest: [f32; STEPS + 1],
+    features: [i16; RANK],
+    /// `features` と文字の係数の内積の1が表す点数。
+    unit: f32,
+    /// 基底で表せる分の、絵の二乗和。
+    energy: f32,
 }
 
 impl Sketch {
-    const BLANK: Self = Self { doubled: [0.0; RANK], rest: [0.0; STEPS + 1] };
+    const BLANK: Self = Self { features: [0; RANK], unit: 0.0, energy: 0.0 };
+}
 
-    fn new(features: [f32; RANK]) -> Self {
-        let doubled = features.map(|feature| 2.0 * feature);
-        Self { doubled, rest: rest_lengths(&doubled) }
+fn products(rows: &[[i16; LANES * 2]], sketch: &Sketch) -> [f32; LANES] {
+    let mut sums = [0i32; LANES];
+    for (row, pair) in rows.iter().zip(sketch.features.as_chunks::<2>().0) {
+        add_products(&mut sums, row, *pair);
     }
+    sums.map(|sum| sum as f32 * sketch.unit)
 }
 
 impl Block {
-    fn costs(&self, mark_cost: f32) -> [f32; LANES] {
-        std::array::from_fn(|lane| self.energy[lane] + self.marks[lane] * mark_cost)
+    fn scores(&self, sketch: &Sketch, mark_cost: f32) -> [f32; LANES] {
+        let mut scores = products(&self.coefficients, sketch);
+        for (score, energy) in scores.iter_mut().zip(&self.energy) {
+            *score -= energy + mark_cost;
+        }
+        scores
     }
 
-    /// 組の全文字の点数。どれも `floor` を超えられないと途中で分かれば None。
-    fn scores(&self, sketch: &Sketch, mark_cost: f32, floor: f32) -> Option<[f32; LANES]> {
-        let mut scores = self.costs(mark_cost).map(|cost| -cost);
-        let steps = self
-            .coefficients
-            .as_chunks::<STEP>()
-            .0
-            .iter()
-            .zip(sketch.doubled.as_chunks::<STEP>().0);
-        for ((rows, features), (lengths, rest)) in
-            steps.zip(self.rest.iter().zip(&sketch.rest[1..]))
-        {
-            for (row, feature) in rows.iter().zip(features) {
-                for lane in 0..LANES {
-                    scores[lane] += row[lane] * feature;
+    fn improve(&self, sketch: &Sketch, mark_cost: f32, found: &mut (f32, u16)) {
+        let scores = self.scores(sketch, mark_cost);
+        let better = scores.map(|score| score > found.0);
+        if better.into_iter().fold(false, |any, better| any | better) {
+            for (score, glyph) in scores.into_iter().zip(self.glyphs) {
+                if score > found.0 {
+                    *found = (score, glyph);
                 }
             }
-            let hopeful = (0..LANES)
-                .fold(false, |any, lane| any | (scores[lane] + lengths[lane] * rest > floor));
-            if !hopeful {
-                return None;
-            }
         }
-        Some(scores)
-    }
-
-    /// この組の点数の上限。重なりは、絵と文字の大きさの積を超えない。
-    fn limit(&self, size: f32, mark_cost: f32) -> f32 {
-        let size = size * 0.5;
-        let nearest = size.clamp(self.smallest, self.largest);
-        (2.0 * size - nearest) * nearest - if self.smallest > 0.0 { mark_cost } else { 0.0 }
     }
 }
 
-/// `blocks` は形の大きさの順に並んでいること。上限が届かなくなった組で打ち切る。
-fn best_glyph(
-    blocks: &[Block],
-    sketch: &Sketch,
-    mark_cost: f32,
-    mut floor: f32,
-) -> Option<(f32, u16)> {
-    let mut found = None;
-    // 文字の側は2列の平均なので、大きさは元の形の √½ 倍を超えない。
-    let size = sketch.rest[0] * std::f32::consts::FRAC_1_SQRT_2;
-    let middle = blocks.partition_point(|block| block.largest * 2.0 < size);
-    let mut visit = |block: &Block| {
-        if block.limit(size, mark_cost) <= floor {
-            return false;
+impl Guide {
+    fn hopes(&self, sketch: &Sketch, mark_cost: f32) -> [f32; LANES] {
+        let mut hopes = products(&self.coefficients, sketch);
+        for lane in 0..LANES {
+            let score = hopes[lane] - self.energy[lane];
+            let distance = larger(sketch.energy - score, 0.0).sqrt();
+            let nearer = SPREAD * self.radius[lane];
+            hopes[lane] =
+                score + nearer * (2.0 * distance - nearer) - self.unseen[lane] - mark_cost;
         }
-        let Some(scores) = block.scores(sketch, mark_cost, floor) else {
-            return true;
-        };
-        for (score, &glyph) in scores.into_iter().zip(&block.glyphs) {
-            if score > floor {
-                floor = score;
-                found = Some((score, glyph));
-            }
-        }
-        true
-    };
-    for block in &blocks[middle..] {
-        if !visit(block) {
-            break;
-        }
+        hopes
     }
-    // 空白を含む組だけは減点がないので、途中の組が届かなくても最後まで見る。
-    for block in blocks[..middle].iter().rev() {
-        visit(block);
+}
+
+#[cfg(target_feature = "simd128")]
+fn add_products(sums: &mut [i32; LANES], row: &[i16; LANES * 2], pair: [i16; 2]) {
+    use std::arch::wasm32::*;
+    let pair = i32x4_splat(pair[0] as u16 as i32 | (pair[1] as i32) << 16);
+    let (rows, _) = row.as_chunks::<8>();
+    for (sums, r) in sums.as_chunks_mut::<4>().0.iter_mut().zip(rows) {
+        let row = i16x8(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
+        let sum = i32x4_add(i32x4(sums[0], sums[1], sums[2], sums[3]), i32x4_dot_i16x8(row, pair));
+        *sums = [
+            i32x4_extract_lane::<0>(sum),
+            i32x4_extract_lane::<1>(sum),
+            i32x4_extract_lane::<2>(sum),
+            i32x4_extract_lane::<3>(sum),
+        ];
     }
-    found
+}
+
+#[cfg(not(target_feature = "simd128"))]
+fn add_products(sums: &mut [i32; LANES], row: &[i16; LANES * 2], pair: [i16; 2]) {
+    for lane in 0..LANES {
+        sums[lane] +=
+            row[lane * 2] as i32 * pair[0] as i32 + row[lane * 2 + 1] as i32 * pair[1] as i32;
+    }
 }
 
 #[cfg(test)]
@@ -394,7 +458,7 @@ mod tests {
         let mut best = vec![[f32::NEG_INFINITY; 2]; width + 1];
         best[0][1] = 0.0;
         for x in 0..width {
-            let sketch = Sketch::new(solver.basis.features(&solver.columns[x..]));
+            let sketch = solver.basis.sketch(&solver.joined[x..], solver.unit);
             for (glyph, advance) in sheet.glyphs().iter().map(|g| g.advance as usize).enumerate() {
                 if x + advance > width {
                     continue;
@@ -423,8 +487,7 @@ mod tests {
         solver.project_columns(strip, width);
         row.iter()
             .map(|placed| {
-                let sketch =
-                    Sketch::new(solver.basis.features(&solver.columns[placed.x as usize..]));
+                let sketch = solver.basis.sketch(&solver.joined[placed.x as usize..], solver.unit);
                 let glyph = placed.glyph as usize;
                 let space = Some(glyph) == solver.lone_space;
                 let score =
@@ -435,8 +498,38 @@ mod tests {
     }
 
     #[test]
-    fn skipping_glyphs_never_loses_the_best_row() {
+    fn scores_match_the_plain_sum() {
+        let mut random = Random(3);
+        let sheet = sheet(&mut random);
+        let mut solver = Solver::new(&sheet);
+        let width = 16;
+        let strip: Vec<f32> = (0..width / 2 * HEIGHT).flat_map(|_| [random.unit(); 2]).collect();
+        solver.project_columns(&strip, width);
+        for x in [0, 2, 6] {
+            let sketch = solver.basis.sketch(&solver.joined[x..], solver.unit);
+            for (glyph, shape) in sheet.glyphs().iter().enumerate() {
+                let advance = shape.advance as usize;
+                let coverage: Vec<f32> =
+                    sheet.coverage(glyph).iter().map(|&value| value as f32 / 255.0).collect();
+                let mut blurred = Vec::new();
+                blur(&coverage, advance, &gaussian(MATCH_SIGMA), false, &mut blurred);
+                let plain: f32 = (blurred.iter().enumerate())
+                    .map(|(i, ink)| {
+                        ink * (2.0 * strip[i / advance * width + x + i % advance] - ink)
+                    })
+                    .sum();
+                let plain =
+                    if blurred.iter().any(|&ink| ink > 0.0) { plain - PER_MARK } else { 0.0 };
+                let score = solver.basis.score(glyph, &sketch, PER_MARK);
+                assert!((score - plain).abs() < 0.03, "{score} / {plain}");
+            }
+        }
+    }
+
+    #[test]
+    fn skipping_glyphs_hardly_loses_points() {
         let mut random = Random(1);
+        let (mut all, mut kept) = (0.0, 0.0);
         for _ in 0..40 {
             let sheet = sheet(&mut random);
             let mut solver = Solver::new(&sheet);
@@ -463,9 +556,11 @@ mod tests {
                 solver.solve_row(&sheet, &strip, width, &previous, stability, &mut row);
                 let highest = highest(&mut solver, &sheet, &strip, width, &previous, stability);
                 let reached = reached(&mut solver, &strip, width, &row, &previous, stability);
-                assert!((highest - reached).abs() < 2e-3, "{reached} / {highest}");
+                assert!(reached < highest + 2e-3, "{reached} / {highest}");
+                (all, kept) = (all + highest, kept + reached);
                 previous = row;
             }
         }
+        assert!(kept > all * 0.995, "{kept} / {all}");
     }
 }
