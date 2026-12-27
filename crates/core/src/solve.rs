@@ -15,8 +15,9 @@ const MARGIN: f32 = 0.1;
 const FEWEST_BLOCKS: usize = 16;
 /// `tests/engine.rs` と `examples/optimality.rs` にも同じ値がある。
 const PER_MARK: f32 = 0.4;
-/// 絵の値の最大に対する割合。
-const UNMOVED: f32 = 0.1;
+/// 変わっていないとみなす違い。絵の値そのものと、絵の値の最大に対する割合の、小さいほう。
+const UNMOVED: f32 = 0.05;
+const UNMOVED_SHARE: f32 = 0.15;
 const AHEAD: usize = 16;
 
 pub struct Solver {
@@ -70,7 +71,6 @@ impl Step {
     }
 }
 
-/// 1行ぶんの絵と、位置ごとの計算結果。次のフレームで同じ絵が来た所は使い回す。
 #[derive(Default)]
 struct Traced {
     columns: Vec<Column>,
@@ -159,15 +159,18 @@ impl Solver {
             traced.ready.clear();
             traced.ready.resize((dots + 1) * *grain, false);
         }
-        let limit = if settle && known { UNMOVED * *brightest / *unit } else { 0.0 };
+        let limit =
+            if settle && known { UNMOVED.min(*brightest * UNMOVED_SHARE) / *unit } else { 0.0 };
         let per_unit = 1.0 / *unit;
         let mut changed = !known;
-        // ここより左の位置は、もう計算し直すことにした。
+        let blank = Column::default();
         let mut stale = 0;
         for (start, olds) in (0..dots).step_by(LANES).zip(traced.columns.chunks_mut(LANES)) {
             let news = basis.columns(strip, dots, start, per_unit);
             for ((x, new), old) in (start..dots).zip(&news).zip(olds) {
-                if apart(new, old, limit) {
+                // 白に戻った列は必ず写す。わずかな残りでも、文字が加点で居座る。
+                let cleared = !apart(new, &blank, 0.0) && apart(old, &blank, 0.0);
+                if cleared || apart(new, old, limit) {
                     *old = *new;
                     changed = true;
                     let first = (x.saturating_sub(reach) * *grain).max(stale);
@@ -510,7 +513,6 @@ impl Basis {
         transpose(&rows.map(|row| round(&row, scale)))
     }
 
-    /// `column` から先の絵を基底に分解する。
     fn features(&self, columns: &[Column], column: usize) -> [Number; RANK] {
         let window = columns[column..].as_flattened();
         let mut features = [Number::default(); RANK];
@@ -557,7 +559,6 @@ mod tests {
     use super::*;
     use crate::Glyph;
 
-    /// 端の列にだけ点がある文字も混ぜる。
     fn sheet(grain: usize) -> Sheet {
         let height = LANES * grain;
         let mut glyphs = vec![Glyph { ch: '\u{3000}', advance: height as u16 }];

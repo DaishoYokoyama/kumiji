@@ -44,7 +44,7 @@ pub struct Options {
     pub outline: f32,
     /// 絵の明るさ。-1から1で、0が標準。[`Style::Line`] には効かない。
     pub brightness: f32,
-    /// 明暗の差の倍率。0以上で、1が標準。[`Style::Line`] には効かない。
+    /// 明暗の差の倍率。0から1000で、1が標準。[`Style::Line`] には効かない。
     pub contrast: f32,
     /// 写す絵の濃さの倍率。大きいほど画数の多い文字を選ぶ。0以上で、1が標準。
     pub ink: f32,

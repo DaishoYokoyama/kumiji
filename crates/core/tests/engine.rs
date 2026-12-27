@@ -604,7 +604,6 @@ fn tall_sheet(with_wide_space: bool, grain: usize) -> Sheet {
     let mut coverage = Vec::new();
     for (index, glyph) in small.glyphs().iter().enumerate() {
         let across = glyph.advance as usize;
-        // 送り幅が `grain` の倍数でない文字も混ぜる。
         let advance = across * grain - index % grain;
         glyphs.push(Glyph { ch: glyph.ch, advance: advance as u16 });
         for y in 0..HEIGHT * grain {
@@ -669,7 +668,6 @@ fn scores_match_the_plain_sum() {
     }
 }
 
-/// 前のフレームから使い回した計算が、新しい絵に残っていないことを確かめる。
 #[test]
 fn frames_do_not_depend_on_the_ones_before() {
     let (width, rows) = (90, 3);
@@ -703,7 +701,6 @@ fn frames_do_not_depend_on_the_ones_before() {
     }
 }
 
-/// 0行目に置いた文字の点数の合計と、総当たりで見つけた合計の最高点。
 fn reached_and_highest(engine: &Engine, width: usize) -> (f32, f32) {
     let placed = engine.art().placed();
     let width = width * engine.sheet().grain();
@@ -814,6 +811,8 @@ fn candidates_follow_the_last_picture_in_every_row_and_style() {
     let width = 40;
     let mut engine = Engine::new(sheet(true));
     engine.convert(&[0; 40 * HEIGHT * 4], width, &line());
+    engine.convert(&band_and_line(width, 2), width, &Options { style: Style::Ramp, ..line() });
+    assert_ne!(engine.candidates(0, 24, 9), engine.candidates(1, 24, 9));
     for style in [Style::Ramp, Style::Tone] {
         for (level, expected) in [(0, '■'), (255, '\u{3000}')] {
             let options = Options { style, ..line() };

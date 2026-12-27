@@ -538,7 +538,7 @@ function bind() {
     }
     press("charsets", typed.length ? undefined : "all");
     $("chars-note").textContent = typed.length
-      ? `使う文字は「${used.join("")}」です。絵が見えにくいときは、描き方の「濃淡」が向きます。`
+      ? `使う文字は「${used.join("")}」です。絵が見えにくいときは、「文字の濃さ」のつまみを上げてください。`
       : "";
   });
   $("dark").addEventListener("click", () => {
