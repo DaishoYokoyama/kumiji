@@ -18,6 +18,8 @@ const PER_MARK: f32 = 0.4;
 /// 変わっていないとみなす違い。絵の値そのものと、絵の値の最大に対する割合の、小さいほう。
 const UNMOVED: f32 = 0.05;
 const UNMOVED_SHARE: f32 = 0.15;
+/// このフレーム数に1回は、どんなに小さい違いも写す。無視した違いを残し続けないため。
+const REFRESH: usize = 32;
 const AHEAD: usize = 16;
 
 pub struct Solver {
@@ -31,6 +33,7 @@ pub struct Solver {
     /// 列の整数の1が表す大きさ。
     unit: f32,
     brightest: f32,
+    frame: usize,
     paths: Paths,
     products: [Products; 2],
     /// 送り幅の種類ごとの、送り幅と、白い所での点数。
@@ -113,6 +116,7 @@ impl Solver {
             rows: Vec::new(),
             unit: 0.0,
             brightest: 0.0,
+            frame: 0,
             paths: Paths::default(),
             products: Default::default(),
             advances,
@@ -128,6 +132,7 @@ impl Solver {
 
     /// 1枚の変換を始める。`brightest` は、絵の値がとりうる最大。
     pub fn begin(&mut self, rows: usize, brightest: f32, whitespace: f32) {
+        self.frame = self.frame.wrapping_add(1);
         let mark_cost = PER_MARK * whitespace;
         let longest = brightest.max(1e-6) * (self.basis.dots as f32).sqrt();
         let unit = longest / i16::MAX as f32;
@@ -146,7 +151,7 @@ impl Solver {
     ///
     /// `settle` が true なら、わずかな違いは無視する。
     pub fn trace(&mut self, row: usize, strip: &[f32], dots: usize, settle: bool) -> bool {
-        let Self { basis, rows, unit, brightest, grain, .. } = self;
+        let Self { basis, rows, unit, brightest, frame, grain, .. } = self;
         let traced = &mut rows[row];
         let reach = basis.reach();
         let kinds = basis.classes.len();
@@ -159,8 +164,12 @@ impl Solver {
             traced.ready.clear();
             traced.ready.resize((dots + 1) * *grain, false);
         }
-        let limit =
-            if settle && known { UNMOVED.min(*brightest * UNMOVED_SHARE) / *unit } else { 0.0 };
+        let refresh = (row + *frame).is_multiple_of(REFRESH);
+        let limit = if settle && known && !refresh {
+            UNMOVED.min(*brightest * UNMOVED_SHARE) / *unit
+        } else {
+            0.0
+        };
         let per_unit = 1.0 / *unit;
         let mut changed = !known;
         let blank = Column::default();
@@ -577,6 +586,19 @@ mod tests {
             }));
         }
         Sheet::new(height, glyphs, &coverage).unwrap()
+    }
+
+    #[test]
+    fn ignored_changes_are_picked_up_later() {
+        let mut solver = Solver::new(&sheet(1));
+        let mut trace = |level: f32| {
+            solver.begin(3, 1.0, 1.0);
+            [0, 1, 2].map(|row| solver.trace(row, &[level; 16 * LANES], 16, true))
+        };
+        trace(0.5);
+        let picked = (0..REFRESH).map(|_| trace(0.52));
+        let counts = picked.fold([0; 3], |sum, now| [0, 1, 2].map(|i| sum[i] + now[i] as u32));
+        assert_eq!(counts, [1; 3]);
     }
 
     #[test]

@@ -739,7 +739,6 @@ fn few_glyphs_reach_the_best_total() {
     }
 }
 
-/// 文字が多いと見込みのない位置を飛ばすので、飛ばさない総当たりの最高点と比べる。
 #[test]
 fn skipping_positions_hardly_loses_points() {
     let mut random = noise(4000, 11).into_iter().map(usize::from);
