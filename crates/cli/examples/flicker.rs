@@ -3,20 +3,15 @@
 
 use std::collections::HashSet;
 
-use image::imageops::FilterType;
 use kumiji::{Engine, Options, Style};
-use kumiji_cli::{HEIGHT, sheet};
+use kumiji_cli::{picture, sheet};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let rows: usize = args.next().ok_or("行数がない")?.parse()?;
     for path in args {
-        let source = image::open(&path)?.to_luma8();
-        let height = rows * HEIGHT;
-        let width = height * source.width() as usize / source.height() as usize;
-        let clean =
-            image::imageops::resize(&source, width as u32, height as u32, FilterType::Triangle);
-        for style in [Style::Line, Style::Tone] {
+        let (clean, width) = picture(&path, rows, &sheet()?)?;
+        for style in [Style::Shade, Style::Line, Style::Tone] {
             print!("{path} {style:?}:");
             for stability in [0.0, 0.1, 0.3, 0.5] {
                 let mut engine = Engine::new(sheet()?);

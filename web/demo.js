@@ -8,14 +8,14 @@ const WIDEST = 1920;
 const START = { ...DEFAULTS, rows: 30, stability: 0.3 };
 const LEVELS = {
   rows: { label: "行数", min: 10, max: 60, step: 1 },
-  detail: { label: "線の量", min: 0, max: 1, styles: ["line", "tone"] },
+  detail: { label: "細かさ", min: 0, max: 1, styles: ["shade", "line", "tone"] },
   prune: { label: "短い線を落とす強さ", min: 0, max: 6, styles: ["line", "tone"] },
   outline: { label: "重ねる線の濃さ", min: 0, max: 4, styles: ["tone"] },
-  brightness: { label: "明るさ", min: -1, max: 1, styles: ["tone", "ramp"] },
-  contrast: { label: "明暗の差", min: 0, max: 4, styles: ["tone", "ramp"] },
+  brightness: { label: "明るさ", min: -1, max: 1, styles: ["shade", "tone", "ramp"] },
+  contrast: { label: "明暗の差", min: 0, max: 4, styles: ["shade", "tone", "ramp"] },
   ink: { label: "文字の濃さ", min: 0.3, max: 2.5 },
-  whitespace: { label: "余白の多さ", min: 0, max: 6, styles: ["line", "tone"] },
-  stability: { label: "ちらつきを抑える強さ", min: 0, max: 1, styles: ["line", "tone"], live: true },
+  whitespace: { label: "余白の多さ", min: 0, max: 6, styles: ["shade", "line", "tone"] },
+  stability: { label: "ちらつきを抑える強さ", min: 0, max: 1, styles: ["shade", "line", "tone"], live: true },
 };
 const CHARSETS = {
   all: /./u,
@@ -35,9 +35,8 @@ const stage = $("stage");
 const readers = [true, false].map((willReadFrequently) =>
   document.createElement("canvas").getContext("2d", { willReadFrequently }),
 );
-let work = readers[0];
 const layer = document.createElement("canvas").getContext("2d");
-const settings = { style: "line", view: "aa", dark: false, paused: false };
+const settings = { style: DEFAULTS.style, view: "aa", dark: false, paused: false };
 
 let charset;
 let pool;
@@ -190,11 +189,15 @@ function convert() {
     1,
     Math.min(level("rows"), Math.floor(WIDEST / source.aspect / LINE_HEIGHT)),
   );
-  const height = rows * LINE_HEIGHT;
-  const width = Math.min(WIDEST, Math.max(1, Math.round(height * source.aspect)));
+  const { dots, grain } = pool;
+  const height = rows * dots;
+  const width = Math.min(
+    Math.floor(WIDEST / grain),
+    Math.max(1, Math.round(height * source.aspect)),
+  );
   source.race ??= new Race(source.live ? readers.length : 1);
   const reader = source.race.pick();
-  work = readers[reader];
+  const work = readers[reader];
   if (work.canvas.width !== width || work.canvas.height !== height) {
     work.canvas.width = width;
     work.canvas.height = height;
@@ -215,7 +218,7 @@ function convert() {
     .convert(data, width, height, options(), settings.view === "target")
     .then((converted) => {
       if (!isCurrent()) return;
-      result = { ...converted, version, width, height };
+      result = { ...converted, version, width: width * grain, height, across: width };
       const chosen = performance.now();
       show();
       const shown = performance.now();
@@ -250,9 +253,9 @@ function showLevels() {
 }
 
 function show() {
-  const { width, height, placed, rowEnds } = result;
+  const { width, placed, rowEnds } = result;
   const tallest = parseFloat(getComputedStyle(paper).maxHeight);
-  const shown = Math.min(stage.clientWidth, (tallest * width) / height);
+  const shown = Math.min(stage.clientWidth, (tallest * width) / (rowEnds.length * LINE_HEIGHT));
   const sharpness = Math.min(devicePixelRatio || 1, source?.live && !settings.paused ? 2 : 3);
   // 行の高さを整数にして、行ごとに描き直しても境目が残らないようにする。
   const cell = Math.max(1, Math.round((shown * sharpness * LINE_HEIGHT) / width));
@@ -274,7 +277,7 @@ function show() {
   if (!before.length) context.fillRect(0, 0, w, h);
 
   if (settings.view === "source") {
-    context.drawImage(work.canvas, 0, 0, w, h);
+    source.draw(context, w, h, clock);
     return;
   }
   if (settings.view === "target") {
@@ -322,7 +325,7 @@ function show() {
 }
 
 function drawTarget(context, w, h) {
-  const { width, height, target } = result;
+  const { across: width, height, target } = result;
   if (!target) return;
   layer.canvas.width = width;
   layer.canvas.height = height;
@@ -346,7 +349,7 @@ function report() {
     bar.firstChild.style.width = `${Math.min(100, (time / Math.max(total, 1000 / 30)) * 100)}%`;
     value.textContent = `${time.toFixed(1)} ms`;
   });
-  const parts = [`${result.width}×${result.height}の絵から${result.placed.length / 2}文字`];
+  const parts = [`${result.across}×${result.height}の絵から${result.placed.length / 2}文字`];
   if (source.live && samples.length > 1) {
     const span = samples.at(-1).shown - samples[0].shown;
     parts.push(`1秒に${Math.round(((samples.length - 1) / span) * 1000)}フレーム`);
@@ -535,7 +538,7 @@ function bind() {
     }
     press("charsets", typed.length ? undefined : "all");
     $("chars-note").textContent = typed.length
-      ? `使う文字は「${used.join("")}」です。絵が見えにくいときは、描き方の「濃淡と形」が向きます。`
+      ? `使う文字は「${used.join("")}」です。絵が見えにくいときは、描き方の「濃淡」が向きます。`
       : "";
   });
   $("dark").addEventListener("click", () => {

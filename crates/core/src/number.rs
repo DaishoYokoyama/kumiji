@@ -2,12 +2,15 @@
 
 pub const LANES: usize = 8;
 
+/// 絵の1列、または文字8つぶん。
+pub type Column = [Number; LANES];
+
 /// 隣り合う2つの成分を、[`place`] の並びで [`LANES`] 組入れたもの。
 pub type Row = [Number; LANES * 2];
 
 #[cfg(target_feature = "simd128")]
 mod imp {
-    use super::{LANES, Row};
+    use super::{Column, LANES, Row};
     use std::arch::wasm32::*;
 
     pub type Number = i16;
@@ -17,8 +20,71 @@ mod imp {
         lane * 2 + half
     }
 
+    fn load([a, b, c, d, e, f, g, h]: Column) -> v128 {
+        i16x8(a, b, c, d, e, f, g, h)
+    }
+
+    fn floats([a, b, c, d]: [f32; 4]) -> v128 {
+        f32x4(a, b, c, d)
+    }
+
+    fn column(value: v128) -> Column {
+        [
+            i16x8_extract_lane::<0>(value),
+            i16x8_extract_lane::<1>(value),
+            i16x8_extract_lane::<2>(value),
+            i16x8_extract_lane::<3>(value),
+            i16x8_extract_lane::<4>(value),
+            i16x8_extract_lane::<5>(value),
+            i16x8_extract_lane::<6>(value),
+            i16x8_extract_lane::<7>(value),
+        ]
+    }
+
+    pub fn round(values: &[f32; LANES], scale: f32) -> Column {
+        let scale = f32x4_splat(scale);
+        let [low, high] = [0, 4].map(|start| {
+            let values = [0, 1, 2, 3].map(|lane| values[start + lane]);
+            i32x4_trunc_sat_f32x4(f32x4_mul(floats(values), scale))
+        });
+        column(i16x8_narrow_i32x4(low, high))
+    }
+
+    /// 行と列を入れ替える。
+    pub fn transpose(rows: &[Column; LANES]) -> [Column; LANES] {
+        let [a, b, c, d, e, f, g, h] = rows.map(load);
+        let pair = |a, b| {
+            let low = i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(a, b);
+            (low, i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(a, b))
+        };
+        let [(ae0, ae1), (bf0, bf1), (cg0, cg1), (dh0, dh1)] =
+            [pair(a, e), pair(b, f), pair(c, g), pair(d, h)];
+        let [(p0, p1), (p2, p3), (q0, q1), (q2, q3)] =
+            [pair(ae0, cg0), pair(ae1, cg1), pair(bf0, dh0), pair(bf1, dh1)];
+        let [(r0, r1), (r2, r3), (r4, r5), (r6, r7)] =
+            [pair(p0, q0), pair(p1, q1), pair(p2, q2), pair(p3, q3)];
+        [r0, r1, r2, r3, r4, r5, r6, r7].map(column)
+    }
+
+    /// 差のいちばん大きい成分が `limit` を超えるか。
+    pub fn apart(a: &Column, b: &Column, limit: f32) -> bool {
+        let gap = i16x8_abs(i16x8_sub_sat(load(*a), load(*b)));
+        v128_any_true(i16x8_gt(gap, i16x8_splat(limit as i16)))
+    }
+
+    /// 二乗和。列の長さが `i16` に収まることを前提にする。
+    pub fn energy(values: &Column) -> f32 {
+        let squares = i32x4_dot_i16x8(load(*values), load(*values));
+        let pairs = i32x4_add(squares, i32x4_shuffle::<2, 3, 0, 1>(squares, squares));
+        (i32x4_extract_lane::<0>(pairs) + i32x4_extract_lane::<1>(pairs)) as f32
+    }
+
     pub fn shrink(sum: Sum, bits: u32) -> Number {
         (sum >> bits) as i16
+    }
+
+    pub fn real(sum: Sum) -> f32 {
+        sum as f32
     }
 
     pub fn add_products(sums: &mut [Sum; LANES], row: &Row, pair: [Number; 2]) {
@@ -40,7 +106,7 @@ mod imp {
 
 #[cfg(not(target_feature = "simd128"))]
 mod imp {
-    use super::{LANES, Row};
+    use super::{Column, LANES, Row};
 
     pub type Number = f32;
     pub type Sum = f32;
@@ -49,8 +115,30 @@ mod imp {
         lane + half * LANES
     }
 
+    pub fn round(values: &[f32; LANES], scale: f32) -> Column {
+        values.map(|value| (value * scale).trunc())
+    }
+
+    /// 行と列を入れ替える。
+    pub fn transpose(rows: &[Column; LANES]) -> [Column; LANES] {
+        std::array::from_fn(|x| rows.map(|row| row[x]))
+    }
+
+    /// 差のいちばん大きい成分が `limit` を超えるか。
+    pub fn apart(a: &Column, b: &Column, limit: f32) -> bool {
+        a.iter().zip(b).any(|(a, b)| (a - b).abs() > limit)
+    }
+
+    pub fn energy(values: &Column) -> f32 {
+        values.iter().map(|value| value * value).sum()
+    }
+
     pub fn shrink(sum: Sum, bits: u32) -> Number {
         sum / (1u32 << bits) as f32
+    }
+
+    pub fn real(sum: Sum) -> f32 {
+        sum
     }
 
     pub fn add_products(sums: &mut [Sum; LANES], row: &Row, pair: [Number; 2]) {
@@ -62,4 +150,4 @@ mod imp {
     }
 }
 
-pub use imp::{Number, Sum, add_products, place, shrink};
+pub use imp::{Number, Sum, add_products, apart, energy, place, real, round, shrink, transpose};

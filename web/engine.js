@@ -3,10 +3,10 @@
 // input、convert、target が返す配列はwasmのメモリを直接見ている。次にどれかのメソッドを呼ぶと無効になる
 // ことがあるので、残すなら slice する。
 
-export const STYLES = { line: 0, tone: 1, ramp: 2 };
+export const STYLES = { line: 0, tone: 1, ramp: 2, shade: 3 };
 
 export const DEFAULTS = {
-  style: "line",
+  style: "shade",
   detail: 0.5,
   prune: 1,
   outline: 1,
@@ -26,11 +26,13 @@ export class AaEngine {
   #wasm;
   #session;
 
-  constructor(wasm, session, sheet) {
+  constructor(wasm, session, count) {
     this.#wasm = wasm;
     this.#session = session;
-    this.lineHeight = sheet.height;
-    const count = sheet.glyphs.length;
+    /** 渡す絵の、1行ぶんの高さ。 */
+    this.dots = wasm.session_dots(session);
+    /** 絵の1点が、文字の何ピクセルにあたるか。結果の位置はピクセルで返る。 */
+    this.grain = wasm.session_grain(session);
     const pointer = wasm.allocate(count * 4);
     wasm.session_chars(session, pointer);
     const codes = new Uint32Array(wasm.memory.buffer, pointer, count);
@@ -52,10 +54,10 @@ export class AaEngine {
     wasm.release(glyphs, count * 8);
     wasm.release(coverage, sheet.coverage.length);
     if (!session) throw new Error("文字の見本が正しくない");
-    return new AaEngine(wasm, session, sheet);
+    return new AaEngine(wasm, session, count);
   }
 
-  /** RGBAの画素を入れる場所。変換のたびに受け取り直す。 */
+  /** RGBAの画素を入れる場所。高さは「行数 × dots」。変換のたびに受け取り直す。 */
   input(width, height) {
     const pointer = this.#wasm.session_input(this.#session, width, height);
     return new Uint8ClampedArray(this.#wasm.memory.buffer, pointer, width * height * 4);
@@ -81,11 +83,11 @@ export class AaEngine {
     };
   }
 
-  /** 直前の変換で文字に写そうとした絵。高さは「行数 × lineHeight」。 */
+  /** 直前の変換で文字に写そうとした絵。高さは「行数 × dots」。 */
   target(width) {
     const wasm = this.#wasm;
     const pointer = wasm.session_target(this.#session);
-    const length = width * wasm.session_rows(this.#session) * this.lineHeight;
+    const length = width * wasm.session_rows(this.#session) * this.dots;
     return new Float32Array(wasm.memory.buffer, pointer, length);
   }
 

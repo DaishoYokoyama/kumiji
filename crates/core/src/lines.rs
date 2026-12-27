@@ -1,10 +1,10 @@
 use crate::Options;
 use crate::filter::{blur, gaussian, larger};
 
-const LINE_SIGMA: f32 = 1.4;
-const SURROUND_SIGMA: f32 = 2.4;
+const LINE_SIGMA: f32 = 0.7;
+const SURROUND_SIGMA: f32 = 1.2;
 const FAINTEST: f32 = 0.004;
-const TILE: usize = 16;
+const TILE: usize = 8;
 
 #[derive(Default)]
 pub struct Lines {
@@ -18,6 +18,7 @@ pub struct Lines {
     map: Vec<f32>,
 }
 
+#[derive(Clone, Copy)]
 struct Peak {
     x: u32,
     y: u32,
@@ -130,7 +131,7 @@ impl Lines {
         for peak in &self.peaks {
             histogram[((peak.strength * SCALE) as usize).min(BINS - 1)] += 1;
         }
-        let budget = pixels as f32 * (0.0085 + 0.06 * detail.powi(2));
+        let budget = pixels as f32 * (0.017 + 0.12 * detail.powi(2));
         let mut passed = 0;
         for (bin, count) in histogram.iter().enumerate().rev() {
             passed += count;
@@ -142,7 +143,7 @@ impl Lines {
     }
 
     fn connect(&mut self, width: usize, threshold: f32) {
-        const REACH: usize = 3;
+        const REACH: usize = 2;
         self.peaks.retain(|peak| peak.strength > threshold * 0.5);
         self.labels.clear();
         self.labels.resize(self.response.len(), NONE);
@@ -179,8 +180,8 @@ impl Lines {
     }
 
     fn keep_long(&mut self, width: usize, threshold: f32, prune: f32) {
-        const LENGTH: f32 = 8.0;
-        const CROWD_LENGTH: f32 = 180.0;
+        const LENGTH: f32 = 4.0;
+        const CROWD_LENGTH: f32 = 45.0;
         const CLEAR: f32 = 2.5;
         let columns = width.div_ceil(TILE) + 2;
         let rows = (self.response.len() / width).div_ceil(TILE) + 2;
@@ -198,7 +199,8 @@ impl Lines {
         }
         self.map.clear();
         self.map.resize(self.response.len(), 0.0);
-        for peak in &self.peaks {
+        for i in 0..self.peaks.len() {
+            let peak = self.peaks[i];
             let stroke = &self.strokes[peak.label as usize];
             let [across, down] = [stroke.right - stroke.left, stroke.bottom - stroke.top]
                 .map(|length| (length + 1) as f32);
@@ -208,8 +210,26 @@ impl Lines {
                 * prune;
             let long = ((across.hypot(down) / needed - 0.6) * (1.0 / 1.4)).clamp(0.0, 1.0);
             let strong = (peak.strength * (4.0 / threshold) - 2.0).clamp(0.0, 1.0);
-            self.map[peak.y as usize * width + peak.x as usize] = long * strong;
+            self.draw(peak, width, long * strong);
         }
+    }
+}
+
+impl Lines {
+    /// 線の中心は点と点の間にもあるので、線と直角の向きの2点に分けて置く。
+    fn draw(&mut self, peak: Peak, width: usize, strength: f32) {
+        let at = peak.y as usize * width + peak.x as usize;
+        let bend = |step: usize| {
+            let [before, middle, after] = [at - step, at, at + step].map(|i| self.response[i]);
+            (2.0 * middle - before - after, after - before)
+        };
+        let (across, down) = (bend(1), bend(width));
+        let (step, (bend, slope)) = if across.0 > down.0 { (1, across) } else { (width, down) };
+        let offset = (slope / (2.0 * bend).max(1e-6)).clamp(-0.5, 0.5);
+        let beside = if offset < 0.0 { at - step } else { at + step };
+        let share = offset.abs();
+        self.map[at] = larger(self.map[at], strength * (1.0 - share));
+        self.map[beside] = larger(self.map[beside], strength * share);
     }
 }
 
@@ -248,15 +268,15 @@ struct Broad {
 }
 
 impl Broad {
-    const SHRINK: usize = 4;
+    const SHRINK: usize = 2;
 
     /// `smooth` は [`SURROUND_SIGMA`] でぼかした絵。
     fn new(smooth: &[f32], width: usize) -> Self {
-        const SIGMA: f32 = 4.0;
+        const SIGMA: f32 = 2.0;
         let shrink = Self::SHRINK as f32;
         let height = smooth.len() / width;
         let [across, down] = [width, height].map(|length| length.div_ceil(Self::SHRINK));
-        let pick = |i: usize, length: usize| (i * Self::SHRINK + 2).min(length - 1);
+        let pick = |i: usize, length: usize| (i * Self::SHRINK + 1).min(length - 1);
         let small: Vec<f32> = (0..across * down)
             .map(|i| smooth[pick(i / across, height) * width + pick(i % across, width)])
             .collect();

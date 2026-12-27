@@ -1,4 +1,5 @@
-// wasm版の速さをNode.jsで測る。使い方: node tools/bench-wasm.mjs wasmファイル canvasパッケージの場所 行数 画像...
+// wasm版の速さをNode.jsで測る。変わらない所の計算は使い回されるので、絵を少しずつ横に流して測る。
+// 使い方: node tools/bench-wasm.mjs wasmファイル canvasパッケージの場所 行数 画像...
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { AaEngine, sheetFromFont } from "../web/engine.js";
@@ -13,21 +14,23 @@ const { instance } = await WebAssembly.instantiate(await readFile(wasmPath), {})
 const median = (values) => values.toSorted((a, b) => a - b)[values.length >> 1];
 
 for (const path of images) {
-  const image = await loadImage(path);
-  const height = Number(rowsText) * 16;
-  const width = Math.round((height * image.width) / image.height);
-  const context = createCanvas(width, height).getContext("2d");
-  context.drawImage(image, 0, 0, width, height);
-  const pixels = context.getImageData(0, 0, width, height).data;
   const started = performance.now();
   const engine = AaEngine.create(instance, sheet);
   const ready = performance.now() - started;
+  const image = await loadImage(path);
+  const height = Number(rowsText) * engine.dots;
+  const width = Math.round((height * image.width) / image.height);
+  const context = createCanvas(width, height).getContext("2d");
+  const frames = Array.from({ length: 40 }, (_, i) => {
+    context.drawImage(image, -i, 0, width + 40, height);
+    return context.getImageData(0, 0, width, height).data;
+  });
   const row = [path.split("/").at(-1), `${width}x${height}`, `準備 ${ready.toFixed(1)}`];
-  for (const style of ["line", "tone", "ramp"]) {
+  for (const style of ["shade", "line", "tone", "ramp"]) {
     const copies = [];
     const converts = [];
     let count = 0;
-    for (let i = 0; i < 40; i++) {
+    for (const [i, pixels] of frames.entries()) {
       const a = performance.now();
       engine.input(width, height).set(pixels);
       const b = performance.now();

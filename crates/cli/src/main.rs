@@ -1,12 +1,12 @@
 use std::error::Error;
 use std::time::Instant;
 
-use image::{GrayImage, imageops::FilterType};
+use image::GrayImage;
 use kumiji::{Engine, Options, Style};
-use kumiji_cli::{HEIGHT, sheet};
+use kumiji_cli::{HEIGHT, picture, sheet};
 
 const USAGE: &str = "\
-使い方: kumiji <画像> [--rows 40] [--style line|tone|ramp] [--invert] [--png 出力.png] [--time]
+使い方: kumiji <画像> [--rows 40] [--style shade|line|tone|ramp] [--invert] [--png 出力.png] [--time]
 調整: [--detail 0.5] [--prune 1] [--outline 1] [--brightness 0] [--contrast 1] [--ink 1] [--whitespace 1]";
 
 struct Args {
@@ -39,12 +39,13 @@ fn parse() -> Result<Args, Box<dyn Error>> {
             "--whitespace" => parsed.options.whitespace = value()?.parse()?,
             "--style" => {
                 parsed.options.style = match value()?.as_str() {
+                    "shade" => Style::Shade,
                     "line" => Style::Line,
                     "tone" => Style::Tone,
                     "ramp" => Style::Ramp,
                     other => {
                         return Err(format!(
-                            "不明なスタイル: {other}（line、tone、ramp から選ぶ）"
+                            "不明なスタイル: {other}（shade、line、tone、ramp から選ぶ）"
                         )
                         .into());
                     }
@@ -67,24 +68,21 @@ fn parse() -> Result<Args, Box<dyn Error>> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args = parse()?;
-    let source = image::open(&args.input)?.to_luma8();
-    let height = args.rows * HEIGHT;
-    let width = (height * source.width() as usize / source.height() as usize).max(HEIGHT);
-    let luma = image::imageops::resize(&source, width as u32, height as u32, FilterType::Triangle);
-
     let started = Instant::now();
     let mut engine = Engine::new(sheet()?);
     let ready = started.elapsed();
+    let (luma, width) = picture(&args.input, args.rows, engine.sheet())?;
     let started = Instant::now();
     engine.convert(&luma, width, &args.options);
     let converted = started.elapsed();
     print!("{}", engine.text());
     if args.time {
-        eprintln!("{width}x{height}px 準備 {ready:.2?} 変換 {converted:.2?}");
+        eprintln!("{width}x{} 準備 {ready:.2?} 変換 {converted:.2?}", luma.len() / width);
     }
 
     if let Some(path) = args.png {
-        let mut page = GrayImage::from_pixel(width as u32, height as u32, image::Luma([255]));
+        let (across, down) = (width * engine.sheet().grain(), args.rows * HEIGHT);
+        let mut page = GrayImage::from_pixel(across as u32, down as u32, image::Luma([255]));
         for (row, placed) in engine.art().rows().enumerate() {
             for placed in placed {
                 let glyph = placed.glyph as usize;

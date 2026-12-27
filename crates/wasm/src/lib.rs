@@ -78,6 +78,18 @@ pub unsafe extern "C" fn session_chars(session: &Session, out: *mut u32) {
     out.iter_mut().zip(glyphs).for_each(|(out, glyph)| *out = glyph.ch as u32);
 }
 
+/// 絵の1点が、文字の何ピクセルにあたるか。
+#[unsafe(no_mangle)]
+pub extern "C" fn session_grain(session: &Session) -> usize {
+    session.engine.sheet().grain()
+}
+
+/// 1行ぶんの絵の高さ。
+#[unsafe(no_mangle)]
+pub extern "C" fn session_dots(session: &Session) -> usize {
+    session.engine.sheet().dots()
+}
+
 /// RGBAの画素を書き込む場所。大きさを変えると場所も変わる。
 #[unsafe(no_mangle)]
 pub extern "C" fn session_input(session: &mut Session, width: usize, height: usize) -> *mut u8 {
@@ -104,6 +116,7 @@ pub extern "C" fn session_convert(
     let style = match style {
         0 => Style::Line,
         1 => Style::Tone,
+        3 => Style::Shade,
         _ => Style::Ramp,
     };
     luma_from_rgba(&session.rgba, &mut session.luma);
@@ -139,7 +152,7 @@ pub extern "C" fn session_rows(session: &Session) -> usize {
     session.engine.art().row_ends().len()
 }
 
-/// 直前の変換で文字に写そうとした絵。f32が「幅 × 行数 × 行の高さ」だけ並ぶ。
+/// 直前の変換で文字に写そうとした絵。f32が「幅 × 行数 × `session_dots`」だけ並ぶ。
 #[unsafe(no_mangle)]
 pub extern "C" fn session_target(session: &Session) -> *const f32 {
     session.engine.target().as_ptr()

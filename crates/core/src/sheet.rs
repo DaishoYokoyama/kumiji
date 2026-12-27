@@ -89,6 +89,16 @@ impl Sheet {
         self.height
     }
 
+    /// 渡す絵の1点が、文字の見本の縦横何ピクセルにあたるか。
+    pub fn grain(&self) -> usize {
+        (1..=self.height / 8).rev().find(|grain| self.height.is_multiple_of(*grain)).unwrap_or(1)
+    }
+
+    /// 渡す絵の、1行ぶんの高さ。
+    pub fn dots(&self) -> usize {
+        self.height / self.grain()
+    }
+
     pub fn glyphs(&self) -> &[Glyph] {
         &self.glyphs
     }

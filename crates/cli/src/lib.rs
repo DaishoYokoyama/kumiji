@@ -1,6 +1,7 @@
 use std::error::Error;
 
 use ab_glyph::{Font, FontRef, ScaleFont};
+use image::imageops::{FilterType, resize};
 use kumiji::{Glyph, Sheet};
 
 const FONT: &[u8] = include_bytes!("../../../fonts/aa-lattice-gothic.ttf");
@@ -8,6 +9,15 @@ const CHARSET: &str = include_str!("../../../fonts/glyphs.txt");
 
 /// 行の高さ（ピクセル）。同梱のフォントは、この大きさで送り幅が整数になる。
 pub const HEIGHT: usize = 16;
+
+/// 画像を読み、`rows` 行ぶんの大きさの明るさの絵にして、幅と一緒に返す。
+pub fn picture(path: &str, rows: usize, sheet: &Sheet) -> Result<(Vec<u8>, usize), Box<dyn Error>> {
+    let source = image::open(path)?.to_luma8();
+    let height = rows * sheet.dots();
+    let width = (height * source.width() as usize / source.height() as usize).max(sheet.dots());
+    let small = resize(&source, width as u32, height as u32, FilterType::Triangle);
+    Ok((small.into_raw(), width))
+}
 
 /// 同梱のフォントから、変換に使う文字の見本を作る。
 pub fn sheet() -> Result<Sheet, Box<dyn Error>> {

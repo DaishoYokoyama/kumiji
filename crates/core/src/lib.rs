@@ -21,21 +21,24 @@ use solve::Solver;
 /// 絵のどこを文字で写すか。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
+    /// 暗い所だけを塗り、明るい所を白く残す。何の絵かが、いちばん伝わりやすい。
+    Shade,
     /// 輪郭を取り出し、線の形に合う文字を選ぶ。
     Line,
     /// 濃淡をそのまま写す。文字の形も使う。
     Tone,
-    /// 全角のマスごとに、平均の濃さだけで選ぶ。ほかの2つと比べるための単純な方式。
+    /// 全角のマスごとに、平均の濃さだけで選ぶ。ほかと比べるための単純な方式。
     Ramp,
 }
 
 /// 変換の設定。範囲の外の値は、範囲の端の値として扱う。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Options {
     pub style: Style,
-    /// 線の拾いやすさ。0で強い輪郭だけ、1で細かい模様まで拾う。
+    /// 細かい所の拾いやすさ。0で大きな形だけ、1で細かい模様まで拾う。[`Style::Ramp`] には効かない。
     pub detail: f32,
     /// 短い線の落としやすさ。混み合う場所ほど落ちやすい。0で落とさず、1が標準。
+    /// [`Style::Line`] と [`Style::Tone`] だけに効く。
     pub prune: f32,
     /// [`Style::Tone`] で、濃淡に重ねる線の濃さ。0で重ねず、1が標準。
     pub outline: f32,
@@ -71,7 +74,7 @@ impl Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            style: Style::Line,
+            style: Style::Shade,
             detail: 0.5,
             prune: 1.0,
             outline: 1.0,
@@ -129,6 +132,7 @@ pub struct Engine {
     art: Art,
     previous: Art,
     width: usize,
+    last: Option<(Options, usize, usize)>,
 }
 
 impl Engine {
@@ -141,6 +145,7 @@ impl Engine {
             art: Art::default(),
             previous: Art::default(),
             width: 0,
+            last: None,
         }
     }
 
@@ -150,7 +155,8 @@ impl Engine {
 
     /// 明るさの画像（0が黒、255が白）を文字に変える。
     ///
-    /// 高さは [`Sheet::height`] の倍数に切り捨てる。大きさが前回と同じなら、
+    /// 絵の1点は、文字の [`Sheet::grain`] ピクセル四方にあたる。高さは [`Sheet::dots`] の倍数に
+    /// 切り捨てる。大きさが前回と同じなら、
     /// `stability` のぶんだけ前回の結果を保つ。
     pub fn convert(&mut self, luma: &[u8], width: usize, options: &Options) -> &Art {
         self.convert_part(luma, width, options, 0, 1)
@@ -168,49 +174,46 @@ impl Engine {
         part: usize,
         parts: usize,
     ) -> &Art {
-        let options = &options.in_range();
-        let row_height = self.sheet.height();
-        let rows = luma.len().checked_div(width * row_height).unwrap_or(0);
-        let height = rows * row_height;
+        let options = options.in_range();
+        let (grain, dots) = (self.sheet.grain(), self.sheet.dots());
+        let rows = luma.len().checked_div(width * dots).unwrap_or(0);
         std::mem::swap(&mut self.art, &mut self.previous);
         self.art.placed.clear();
         self.art.row_ends.clear();
         if rows == 0 {
             self.target.clear();
+            self.last = None;
             return &self.art;
         }
-        let keep =
-            options.stability > 0.0 && self.width == width && self.previous.row_ends.len() == rows;
+        let same_size = self.width == width && self.previous.row_ends.len() == rows;
+        let keep = options.stability > 0.0 && same_size;
+        let same = same_size && self.last == Some((options, part, parts));
         self.width = width;
-        self.solver.set_whitespace(options.whitespace);
+        self.last = Some((options, part, parts));
 
         let ink = self.solver.basis().densest_ink();
-        self.target.prepare(&luma[..width * height], width, options, ink, keep);
-        for row in 0..rows {
+        let luma = &luma[..width * dots * rows];
+        let brightest = self.target.prepare(luma, width, grain, &options, ink, keep);
+        self.solver.begin(rows, brightest, options.whitespace);
+        for (row, strip) in self.target.map().chunks_exact(dots * width).enumerate() {
             if row % parts != part {
                 self.art.row_ends.push(self.art.placed.len());
                 continue;
             }
-            let strip = &self.target.map()[row * row_height * width..][..row_height * width];
+            let placed = &mut self.art.placed;
             if options.style == Style::Ramp {
-                ramp::fill_row(
-                    &self.sheet,
-                    self.solver.basis(),
-                    strip,
-                    width,
-                    ink,
-                    &mut self.art.placed,
-                );
+                let basis = self.solver.basis();
+                ramp::fill_row(&self.sheet, basis, strip, width * grain, ink, placed);
             } else {
-                let previous = if keep { self.previous.row(row) } else { &[] };
-                self.solver.solve_row(
-                    &self.sheet,
-                    strip,
-                    width,
-                    previous,
-                    options.stability,
-                    &mut self.art.placed,
-                );
+                let changed = self.solver.trace(row, strip, width, keep);
+                let previous = if same_size { self.previous.row(row) } else { &[] };
+                if changed || !same {
+                    let previous = if keep { previous } else { &[] };
+                    let bonus = options.stability;
+                    self.solver.solve_row(&self.sheet, row, width * grain, previous, bonus, placed);
+                } else {
+                    placed.extend_from_slice(previous);
+                }
             }
             self.art.row_ends.push(self.art.placed.len());
         }
@@ -222,22 +225,20 @@ impl Engine {
         &self.art
     }
 
-    /// 直前の変換で文字に写そうとした絵。幅は渡した画像と同じ、高さは行の高さの倍数。
+    /// 直前の変換で文字に写そうとした絵。幅は渡した画像と同じ、高さは [`Sheet::dots`] の倍数。
     pub fn target(&self) -> &[f32] {
         self.target.map()
     }
 
-    /// 直前に変換した絵の、`row` 行目の `x` から置くのに向いている文字を、点数の高い順に返す。
+    /// 直前に変換した絵の、`row` 行目の `x` ピクセルから置くのに向いている文字を、点数の高い順に返す。
     ///
     /// 点数は、絵との差の二乗和が減る量から、空白以外の文字1つぶんの減点を引いたもの。
-    pub fn candidates(&mut self, row: usize, x: usize, count: usize) -> Vec<(u32, f32)> {
-        let size = self.width * self.sheet.height();
-        match self.target.map().chunks_exact(size.max(1)).nth(row) {
-            Some(strip) if x < self.width => {
-                self.solver.candidates(&self.sheet, strip, self.width, x, count)
-            }
-            _ => Vec::new(),
+    pub fn candidates(&self, row: usize, x: usize, count: usize) -> Vec<(u32, f32)> {
+        let width = self.width * self.sheet.grain();
+        if row >= self.art.row_ends.len() || x >= width {
+            return Vec::new();
         }
+        self.solver.candidates(&self.sheet, row, width, x, count)
     }
 
     pub fn text(&self) -> String {

@@ -1,4 +1,4 @@
-use kumiji::{Art, Engine, Glyph, Options, Sheet, SheetError, Style, luma_from_rgba};
+use kumiji::{Art, Engine, Glyph, Options, Placed, Sheet, SheetError, Style, luma_from_rgba};
 
 const HEIGHT: usize = 8;
 /// `solve.rs` の同じ名前の値。
@@ -27,6 +27,10 @@ fn sheet(with_wide_space: bool) -> Sheet {
         );
     }
     Sheet::new(HEIGHT, glyphs, &coverage).unwrap()
+}
+
+fn line() -> Options {
+    Options { style: Style::Line, ..Options::default() }
 }
 
 fn noise(length: usize, mut seed: u32) -> Vec<u8> {
@@ -58,11 +62,12 @@ fn gain(sheet: &Sheet, glyph: usize, strip: &[f32], width: usize, x: usize) -> f
 fn blurred(coverage: &[u8], advance: usize) -> Vec<f32> {
     let weights: Vec<f32> = (-3i32..=3).map(|d| (-(d * d) as f32 / 2.0).exp()).collect();
     let total: f32 = weights.iter().sum();
+    let height = (coverage.len() / advance) as i32;
     let at = |x: i32, y: i32| {
-        let inside = (0..advance as i32).contains(&x) && (0..HEIGHT as i32).contains(&y);
+        let inside = (0..advance as i32).contains(&x) && (0..height).contains(&y);
         if inside { coverage[y as usize * advance + x as usize] as f32 / 255.0 } else { 0.0 }
     };
-    (0..advance as i32 * HEIGHT as i32)
+    (0..coverage.len() as i32)
         .map(|i| {
             let (x, y) = (i % advance as i32, i / advance as i32);
             let mut sum = 0.0;
@@ -82,7 +87,7 @@ fn finds_nearly_the_best_row_among_all_strings() {
     let width = 90;
     for seed in 1..=20 {
         let mut engine = Engine::new(sheet(false));
-        let options = Options { style: Style::Tone, ..Options::default() };
+        let options = Options { style: Style::Tone, ..line() };
         let placed =
             engine.convert(&noise(width * HEIGHT, seed), width, &options).placed().to_vec();
         let sheet = engine.sheet();
@@ -111,8 +116,8 @@ fn finds_nearly_the_best_row_among_all_strings() {
 fn glyphs_fill_the_row_without_gaps_or_overlap() {
     let width = 101;
     let mut engine = Engine::new(sheet(true));
-    for style in [Style::Line, Style::Tone, Style::Ramp] {
-        let options = Options { style, stability: 0.5, ..Options::default() };
+    for style in [Style::Line, Style::Shade, Style::Tone, Style::Ramp] {
+        let options = Options { style, stability: 0.5, ..line() };
         for seed in 1..=5 {
             engine.convert(&noise(width * HEIGHT * 3, seed), width, &options);
             assert_eq!(engine.art().rows().count(), 3);
@@ -132,7 +137,7 @@ fn glyphs_fill_the_row_without_gaps_or_overlap() {
 fn never_leads_with_or_repeats_half_spaces() {
     let width = 120;
     let mut engine = Engine::new(sheet(true));
-    let options = Options { style: Style::Tone, stability: 0.5, ..Options::default() };
+    let options = Options { style: Style::Tone, stability: 0.5, ..line() };
     let mut spaces = 0;
     for seed in 1..=30 {
         let sparse: Vec<u8> =
@@ -149,8 +154,8 @@ fn never_leads_with_or_repeats_half_spaces() {
 #[test]
 fn blank_picture_becomes_empty_rows() {
     let mut engine = Engine::new(sheet(true));
-    for style in [Style::Line, Style::Tone] {
-        engine.convert(&[255; 64 * HEIGHT * 2], 64, &Options { style, ..Options::default() });
+    for style in [Style::Line, Style::Shade, Style::Tone] {
+        engine.convert(&[255; 64 * HEIGHT * 2], 64, &Options { style, ..line() });
         assert_eq!(engine.text(), "\n\n");
     }
 }
@@ -158,8 +163,8 @@ fn blank_picture_becomes_empty_rows() {
 #[test]
 fn accepts_pictures_smaller_than_a_glyph() {
     let mut engine = Engine::new(sheet(true));
-    for style in [Style::Line, Style::Tone, Style::Ramp] {
-        let options = Options { style, ..Options::default() };
+    for style in [Style::Line, Style::Shade, Style::Tone, Style::Ramp] {
+        let options = Options { style, ..line() };
         assert_eq!(engine.convert(&[], 0, &options).rows().count(), 0);
         assert_eq!(engine.convert(&[0; 10 * (HEIGHT - 1)], 10, &options).rows().count(), 0);
         for width in 1..4 {
@@ -176,7 +181,7 @@ fn stability_keeps_glyphs_under_noise_but_follows_a_new_picture() {
             .map(|i| if (i % width + i / width + offset) % 23 < 2 { 40 } else { 220 })
             .collect()
     };
-    let options = Options { style: Style::Tone, stability: 0.5, ..Options::default() };
+    let options = Options { style: Style::Tone, stability: 0.5, ..line() };
     let mut engine = Engine::new(sheet(true));
     let first = engine.convert(&picture(0), width, &options).placed().to_vec();
     let shaken: Vec<u8> =
@@ -211,7 +216,7 @@ fn candidates_put_the_matching_glyph_first() {
         picture[i / 7 * 40 + 16 + i % 7] -= value;
     }
     let mut engine = Engine::new(sheet(true));
-    engine.convert(&picture, 40, &Options { style: Style::Tone, ..Options::default() });
+    engine.convert(&picture, 40, &Options { style: Style::Tone, ..line() });
     let best = engine.candidates(0, 16, 3);
     assert_eq!(best[0].0 as usize, slash);
     assert!(best[0].1 > best[1].1);
@@ -222,7 +227,7 @@ fn candidates_put_the_matching_glyph_first() {
     let widest = at_the_edge.iter().map(|&(i, _)| engine.sheet().glyphs()[i as usize].advance);
     assert!(widest.max() <= Some(5));
 
-    engine.convert(&[], 40, &Options::default());
+    engine.convert(&[], 40, &line());
     assert!(engine.target().is_empty());
     assert!(engine.candidates(0, 16, 3).is_empty());
 }
@@ -268,12 +273,12 @@ fn line_style_traces_edges_and_tone_style_keeps_shade() {
     let width = 80;
     let picture = band_and_line(width, 3);
     let mut engine = Engine::new(sheet(true));
-    engine.convert(&picture, width, &Options::default());
+    engine.convert(&picture, width, &line());
     assert!(ink_in_columns(&engine, width, 57..64) > 10.0, "細い線が残っていない");
     assert!(ink_in_columns(&engine, width, 14..24) > 10.0, "帯の境目が線になっていない");
     assert!(ink_in_columns(&engine, width, 2..10) < 0.1, "帯の内側に線がある");
 
-    engine.convert(&picture, width, &Options { style: Style::Tone, ..Options::default() });
+    engine.convert(&picture, width, &Options { style: Style::Tone, ..line() });
     assert!(ink_in_columns(&engine, width, 2..10) > 10.0, "帯の濃さが残っていない");
     assert!(ink_in_columns(&engine, width, 30..50) < 0.1, "白い所が汚れている");
 }
@@ -282,15 +287,15 @@ fn line_style_traces_edges_and_tone_style_keeps_shade() {
 fn detail_adds_weaker_lines() {
     let width = 120;
     let picture: Vec<u8> = (0..width * HEIGHT * 4)
-        .map(|i| 250 - if i % width % 12 == 6 { (i % width) as u8 } else { 0 })
+        .map(|i| 250 - if i % width % 8 == 4 { (i % width) as u8 } else { 0 })
         .collect();
     let mut engine = Engine::new(sheet(true));
     let mut ink = |detail| {
-        engine.convert(&picture, width, &Options { detail, ..Options::default() });
+        engine.convert(&picture, width, &Options { detail, ..line() });
         engine.target().iter().sum::<f32>()
     };
-    let (few, many) = (ink(0.4), ink(1.0));
-    assert!(few > 1.0 && many > few * 2.0, "{few} / {many}");
+    let (few, many) = (ink(0.0), ink(1.0));
+    assert!(few > 1.0 && many > few * 1.8, "{few} / {many}");
 }
 
 #[test]
@@ -309,7 +314,7 @@ fn tone_settings_change_what_they_name() {
         engine.convert(&picture, width, &Options { style: Style::Tone, ..options });
         [4..14, 25..34, 56..64].map(|columns| ink_in_columns(&engine, width, columns))
     };
-    let standard = Options::default();
+    let standard = line();
     let [dark, pale, line] = ink(standard);
 
     let [darker, paler, _] = ink(Options { brightness: 1.0, ..standard });
@@ -336,14 +341,14 @@ fn ramp_follows_brightness_and_contrast() {
         engine.convert(&[180; 40 * HEIGHT], 40, &Options { style: Style::Ramp, ..options });
         engine.target().iter().sum::<f32>()
     };
-    let standard = ink(Options::default());
-    assert!(ink(Options { brightness: 1.0, ..Options::default() }) < standard * 0.9);
-    assert!(ink(Options { contrast: 2.0, ..Options::default() }) < standard * 0.9);
+    let standard = ink(line());
+    assert!(ink(Options { brightness: 1.0, ..line() }) < standard * 0.9);
+    assert!(ink(Options { contrast: 2.0, ..line() }) < standard * 0.9);
 }
 
 #[test]
 fn parts_add_up_to_the_whole_picture() {
-    let options = Options { style: Style::Tone, stability: 0.3, ..Options::default() };
+    let options = Options { style: Style::Tone, stability: 0.3, ..line() };
     let mut whole = Engine::new(sheet(true));
     let mut parts = [0, 1, 2].map(|_| Engine::new(sheet(true)));
     for seed in [5, 5, 6] {
@@ -363,7 +368,7 @@ fn more_whitespace_leaves_more_paper() {
     let picture = noise(120 * HEIGHT * 3, 5);
     let mut engine = Engine::new(sheet(true));
     let marks = [-1.0, 0.0, 1.0, 7.0, 1000.0].map(|whitespace| {
-        let options = Options { style: Style::Tone, ink: 0.3, whitespace, ..Options::default() };
+        let options = Options { style: Style::Tone, ink: 0.3, whitespace, ..line() };
         engine.convert(&picture, 120, &options);
         engine.text().chars().filter(|ch| !ch.is_whitespace()).count()
     });
@@ -378,7 +383,7 @@ fn settings_out_of_range_act_like_the_nearest_end() {
     let picture = noise(60 * HEIGHT * 2, 5);
     let next: Vec<u8> = picture.iter().map(|value| value ^ 1).collect();
     let convert = |style, set: Set, value| {
-        let mut options = Options { style, stability: 0.3, ..Options::default() };
+        let mut options = Options { style, stability: 0.3, ..line() };
         set(&mut options, value);
         let mut engine = Engine::new(sheet(true));
         engine.convert(&picture, 60, &options);
@@ -395,7 +400,7 @@ fn settings_out_of_range_act_like_the_nearest_end() {
         (|options, value| options.whitespace = value, 0.0, None),
         (|options, value| options.stability = value, 0.0, None),
     ];
-    for style in [Style::Line, Style::Tone, Style::Ramp] {
+    for style in [Style::Line, Style::Shade, Style::Tone, Style::Ramp] {
         for (i, &(set, least, most)) in settings.iter().enumerate() {
             let below = convert(style, set, least - 3.0);
             assert!(below == convert(style, set, least), "{style:?} {i}");
@@ -415,8 +420,8 @@ fn invert_swaps_paper_and_ink() {
     let width = 40;
     let picture = band_and_line(width, 2);
     let negative: Vec<u8> = picture.iter().map(|value| 255 - value).collect();
-    for style in [Style::Line, Style::Tone, Style::Ramp] {
-        let options = Options { style, ..Options::default() };
+    for style in [Style::Line, Style::Shade, Style::Tone, Style::Ramp] {
+        let options = Options { style, ..line() };
         let mut engine = Engine::new(sheet(true));
         let expected = engine.convert(&picture, width, &options).placed().to_vec();
         let options = Options { invert: true, ..options };
@@ -426,7 +431,7 @@ fn invert_swaps_paper_and_ink() {
 
 #[test]
 fn a_picture_of_another_width_starts_over() {
-    let options = Options { style: Style::Tone, stability: 100.0, ..Options::default() };
+    let options = Options { style: Style::Tone, stability: 100.0, ..line() };
     let mut engine = Engine::new(sheet(true));
     engine.convert(&band_and_line(80, 2), 80, &options);
     let after = engine.convert(&band_and_line(60, 2), 60, &options).placed().to_vec();
@@ -447,17 +452,17 @@ fn upright_lines(width: usize, height: usize, lines: &[(usize, usize, usize, u8)
 
 #[test]
 fn crowded_lines_go_unless_they_are_long_or_clear() {
-    const LENGTH: usize = 24;
-    let (width, height) = (320, 160);
-    let mut lines = vec![(4, 8, 140, 90), (240, 60, LENGTH, 90), (174, 60, 10, 250)];
+    const LENGTH: usize = 12;
+    let (width, height) = (160, 80);
+    let mut lines = vec![(4, 4, 70, 90), (130, 30, LENGTH, 90), (100, 30, 5, 250)];
     for row in 0..5 {
-        lines.extend((0..16).map(|i| (16 + i * 9, 4 + row * 30, LENGTH, 90)));
+        lines.extend((0..14).map(|i| (14 + i * 5, 2 + row * 15, LENGTH, 90)));
     }
     let picture = upright_lines(width, height, &lines);
     let mut engine = Engine::new(sheet(true));
     let mut kept = |prune| {
-        engine.convert(&picture, width, &Options { prune, ..Options::default() });
-        [(0..10, 140), (230..252, LENGTH), (166..182, 10), (26..152, 5 * 14 * LENGTH)]
+        engine.convert(&picture, width, &Options { prune, ..line() });
+        [(0..9, 70), (120..142, LENGTH), (92..110, 5), (18..76, 5 * 12 * LENGTH)]
             .map(|(columns, length)| ink_in_columns(&engine, width, columns) / length as f32)
     };
     let [long, open, clear, crowd] = kept(2.5);
@@ -475,7 +480,7 @@ fn faint_noise_settles_without_leaving_a_trail() {
     let shaken = |seed| -> Vec<u8> {
         still.iter().zip(noise(still.len(), seed)).map(|(&a, b)| a - 6 + b % 7).collect()
     };
-    let options = Options { stability: 0.3, ..Options::default() };
+    let options = Options { stability: 0.3, ..line() };
     let mut engine = Engine::new(sheet(true));
     let mut change = |stability| {
         let options = Options { stability, ..options };
@@ -500,7 +505,7 @@ fn faint_noise_settles_without_leaving_a_trail() {
 #[test]
 fn a_faint_line_stays_visible_while_it_moves() {
     let (width, height) = (160, 64);
-    let options = Options { stability: 0.3, ..Options::default() };
+    let options = Options { stability: 0.3, ..line() };
     for step in [1, 2, 8] {
         let mut engine = Engine::new(sheet(true));
         for left in (0..10).map(|i| 40 + i * step) {
@@ -514,7 +519,7 @@ fn a_faint_line_stays_visible_while_it_moves() {
 #[test]
 fn a_ramp_frame_in_between_does_not_mix_two_shapes() {
     let picture = |width, height| upright_lines(width, height, &[(40, 0, height, 12)]);
-    let options = |style| Options { style, stability: 0.3, ..Options::default() };
+    let options = |style| Options { style, stability: 0.3, ..line() };
     let mut engine = Engine::new(sheet(true));
     engine.convert(&picture(160, 64), 160, &options(Style::Line));
     engine.convert(&picture(64, 160), 64, &options(Style::Ramp));
@@ -526,24 +531,24 @@ fn a_ramp_frame_in_between_does_not_mix_two_shapes() {
 
 #[test]
 fn a_line_that_joins_from_two_ends_counts_as_one() {
-    let (width, height) = (160, 64);
+    let (width, height) = (80, 32);
     for tilt in [-0.05, 0.05] {
         let mut picture: Vec<u8> = (0..width * height)
             .map(|i| {
-                let (x, y) = ((i % width) as f32 - 80.0, (i / width) as f32);
-                let bottom = 28.0 + x * tilt - (x / 40.0).powi(2) * 14.0;
-                if x.abs() < 40.0 && (y - bottom).abs() < 1.0 { 165 } else { 255 }
+                let (x, y) = ((i % width) as f32 - 40.0, (i / width) as f32);
+                let bottom = 14.0 + x * tilt - (x / 20.0).powi(2) * 7.0;
+                if x.abs() < 20.0 && (y - bottom).abs() < 1.0 { 165 } else { 255 }
             })
             .collect();
-        for i in 0..15 {
-            for y in 36..60 {
-                picture[y * width + 12 + i * 9..][..2].fill(165);
+        for i in 0..14 {
+            for y in 18..30 {
+                picture[y * width + 6 + i * 5..][..2].fill(165);
             }
         }
         let mut engine = Engine::new(sheet(true));
-        engine.convert(&picture, width, &Options::default());
-        let ink = engine.target()[..width * 32].iter().sum::<f32>();
-        assert!(ink > 80.0, "{tilt} {ink}");
+        engine.convert(&picture, width, &line());
+        let ink = engine.target()[..width * 16].iter().sum::<f32>();
+        assert!(ink > 25.0, "{tilt} {ink}");
     }
 }
 
@@ -552,12 +557,252 @@ fn any_size_converts_twice() {
     for width in [1, 2, 3, 4, 5, 15, 16, 17, 33] {
         for rows in [1, 2, 5] {
             let mut engine = Engine::new(sheet(true));
-            for style in [Style::Line, Style::Tone, Style::Ramp, Style::Line] {
-                let options = Options { style, stability: 0.3, ..Options::default() };
+            for style in [Style::Line, Style::Shade, Style::Tone, Style::Ramp, Style::Line] {
+                let options = Options { style, stability: 0.3, ..line() };
                 let art = engine.convert(&noise(width * rows * HEIGHT, 7), width, &options);
                 assert_eq!(art.rows().count(), rows);
                 assert!(engine.target().iter().all(|value| value.is_finite()));
             }
         }
     }
+}
+
+#[test]
+fn shade_fills_the_dark_side_and_clears_the_light_side() {
+    let width = 160;
+    let picture = |dark: u8, light: u8| -> Vec<u8> {
+        (0..width * HEIGHT * 6)
+            .map(|i| if i % width < 80 { dark } else { light - (i % 7) as u8 })
+            .collect()
+    };
+    let options = Options::default();
+    let mut engine = Engine::new(sheet(true));
+    let mut ink = |picture: &[u8], options: Options| {
+        engine.convert(picture, width, &options);
+        [8..72, 88..152].map(|columns| ink_in_columns(&engine, width, columns) / (64 * 48) as f32)
+    };
+    for (dark, light) in [(20, 240), (90, 170), (20, 110)] {
+        let [filled, paper] = ink(&picture(dark, light), options);
+        assert!(filled > 0.9 && paper < 0.01, "{dark} {light}: {filled} {paper}");
+    }
+
+    let middle = picture(120, 255);
+    let with_black: Vec<u8> =
+        middle.iter().enumerate().map(|(i, &v)| if i % width < 2 { 0 } else { v }).collect();
+    let [standard, _] = ink(&with_black, options);
+    let [brighter, _] = ink(&with_black, Options { brightness: 1.0, ..options });
+    assert!(brighter < standard * 0.5, "{brighter} / {standard}");
+    let [_, all_dark] = ink(&with_black, Options { brightness: -1.0, ..options });
+    let [_, soft] = ink(&with_black, Options { brightness: -1.0, contrast: 0.2, ..options });
+    assert!(soft != all_dark, "明暗の差が効いていない");
+}
+
+/// 同じ図形を縦横 `grain` 倍にした見本。絵の1点が `grain` ピクセルにあたる。
+fn tall_sheet(with_wide_space: bool, grain: usize) -> Sheet {
+    let small = sheet(with_wide_space);
+    let mut glyphs = Vec::new();
+    let mut coverage = Vec::new();
+    for (index, glyph) in small.glyphs().iter().enumerate() {
+        let across = glyph.advance as usize;
+        // 送り幅が `grain` の倍数でない文字も混ぜる。
+        let advance = across * grain - index % grain;
+        glyphs.push(Glyph { ch: glyph.ch, advance: advance as u16 });
+        for y in 0..HEIGHT * grain {
+            let line = &small.coverage(index)[y / grain * across..];
+            coverage.extend((0..advance).map(|x| line[x / grain]));
+        }
+    }
+    Sheet::new(HEIGHT * grain, glyphs, &coverage).unwrap()
+}
+
+#[test]
+fn a_tall_sheet_reads_coarser_pictures_but_places_glyphs_by_the_pixel() {
+    let engine = Engine::new(tall_sheet(true, 2));
+    assert_eq!((engine.sheet().grain(), engine.sheet().dots()), (2, HEIGHT));
+    let width = 75;
+    let options = Options { style: Style::Tone, ..line() };
+    let mut engine = engine;
+    engine.convert(&noise(width * HEIGHT * 2, 3), width, &options);
+    let mut odd = 0;
+    for row in engine.art().rows() {
+        let mut x = 0;
+        for placed in row {
+            assert_eq!(placed.x, x);
+            odd += x % 2;
+            x += engine.sheet().glyphs()[placed.glyph as usize].advance as u32;
+        }
+        assert!(x > 130 && x <= 150, "{x}");
+    }
+    assert!(odd > 0);
+}
+
+#[test]
+fn scores_match_the_plain_sum() {
+    for sheet in [sheet(true), tall_sheet(true, 2), tall_sheet(true, 3)] {
+        let (width, grain) = (40, sheet.grain());
+        let mut engine = Engine::new(sheet);
+        let options = Options { style: Style::Tone, ..line() };
+        engine.convert(&noise(width * HEIGHT, 9), width, &options);
+        let sheet = engine.sheet();
+        for x in 0..width * grain {
+            for (glyph, score) in engine.candidates(0, x, 99) {
+                let shape = &sheet.glyphs()[glyph as usize];
+                let advance = shape.advance as usize;
+                let across = advance.div_ceil(grain);
+                let mut dots = vec![0.0; across * HEIGHT];
+                let blurred = blurred(sheet.coverage(glyph as usize), advance);
+                for (i, value) in blurred.iter().enumerate() {
+                    dots[i / advance / grain * across + i % advance / grain] += value;
+                }
+                let area = (grain * grain) as f32;
+                let share = (x % grain) as f32 / grain as f32;
+                let mut plain = if shape.ch.is_whitespace() { 0.0 } else { -PER_MARK };
+                for (i, ink) in dots.iter().map(|ink| ink / area).enumerate() {
+                    let line = &engine.target()[i / across * width..][..width];
+                    let at = |x: usize| line.get(x + i % across).copied().unwrap_or(0.0);
+                    let target = at(x / grain) * (1.0 - share) + at(x / grain + 1) * share;
+                    plain += ink * (2.0 * target - ink) * area;
+                }
+                assert!((score - plain).abs() < 0.1, "{:?} {x}: {score} / {plain}", shape.ch);
+            }
+        }
+    }
+}
+
+/// 前のフレームから使い回した計算が、新しい絵に残っていないことを確かめる。
+#[test]
+fn frames_do_not_depend_on_the_ones_before() {
+    let (width, rows) = (90, 3);
+    let mut pictures: Vec<Vec<u8>> = vec![noise(width * HEIGHT * rows, 1)];
+    for step in 0..24 {
+        let mut next = pictures[step].clone();
+        let fresh = noise(next.len(), step as u32 + 2);
+        let (left, across) = (step * 37 % width, 1 + step * 5 % 20);
+        for (i, value) in next.iter_mut().enumerate() {
+            if (left..left + across).contains(&(i % width)) && i / width / HEIGHT != step % 4 {
+                *value = fresh[i];
+            }
+        }
+        pictures.push(next);
+    }
+    for style in [Style::Line, Style::Shade, Style::Tone] {
+        for grain in 1..=3 {
+            let mut engine = Engine::new(tall_sheet(true, grain));
+            for (frame, picture) in pictures.iter().enumerate() {
+                let whitespace = if frame > 20 { 2.0 } else { 1.0 };
+                let options = Options { style, whitespace, ..line() };
+                if frame % 7 == 3 {
+                    engine.convert(picture, width, &options);
+                    engine.convert(picture, width, &Options { style: Style::Ramp, ..options });
+                }
+                let placed = engine.convert(picture, width, &options).placed().to_vec();
+                let mut fresh = Engine::new(tall_sheet(true, grain));
+                assert_eq!(fresh.convert(picture, width, &options).placed(), placed, "{frame}");
+            }
+        }
+    }
+}
+
+/// 0行目に置いた文字の点数の合計と、総当たりで見つけた合計の最高点。
+fn reached_and_highest(engine: &Engine, width: usize) -> (f32, f32) {
+    let placed = engine.art().placed();
+    let width = width * engine.sheet().grain();
+    let mut reached = 0.0;
+    let mut best = vec![f32::NEG_INFINITY; width + 1];
+    best[0] = 0.0;
+    for x in 0..width {
+        for (glyph, score) in engine.candidates(0, x, usize::MAX) {
+            let end = x + engine.sheet().glyphs()[glyph as usize].advance as usize;
+            best[end] = best[end].max(best[x] + score);
+            if placed.contains(&Placed { glyph, x: x as u32 }) {
+                reached += score;
+            }
+        }
+    }
+    (reached, best.into_iter().fold(0.0, f32::max))
+}
+
+#[test]
+fn few_glyphs_reach_the_best_total() {
+    let width = 60;
+    for grain in 1..=3 {
+        let mut engine = Engine::new(tall_sheet(false, grain));
+        for (seed, marks) in (1..=20).flat_map(|seed| [(seed, 3), (seed, 60)]) {
+            let mut picture = vec![255; width * HEIGHT];
+            for pair in noise(marks * 2, seed).chunks(2) {
+                let (x, y) = (pair[0] as usize * 7 % width, pair[1] as usize % HEIGHT);
+                picture[y * width + x] = 0;
+            }
+            for style in [Style::Tone, Style::Shade] {
+                engine.convert(&picture, width, &Options { style, ..line() });
+                let (reached, highest) = reached_and_highest(&engine, width);
+                assert!((reached - highest).abs() < 0.1, "{grain} {seed}: {reached} / {highest}");
+            }
+        }
+    }
+}
+
+/// 文字が多いと見込みのない位置を飛ばすので、飛ばさない総当たりの最高点と比べる。
+#[test]
+fn skipping_positions_hardly_loses_points() {
+    let mut random = noise(4000, 11).into_iter().map(usize::from);
+    let mut below = |limit: usize| random.next().unwrap() * 7919 % 256 * limit / 256;
+    let mut glyphs = vec![Glyph { ch: '\u{3000}', advance: 16 }];
+    let mut coverage = vec![0; 256];
+    for i in 0..160 {
+        let advance = [5, 8, 11, 16, 16][below(5)];
+        let (left, top) = (below(advance), below(16));
+        let (right, bottom) = (left + below(advance) + 1, top + below(16) + 1);
+        glyphs.push(Glyph { ch: char::from_u32(0x4e00 + i).unwrap(), advance: advance as u16 });
+        coverage.extend((0..advance * 16).map(|i| {
+            let inside =
+                (left..right).contains(&(i % advance)) && (top..bottom).contains(&(i / advance));
+            if inside { 255 } else { 0 }
+        }));
+    }
+    let mut engine = Engine::new(Sheet::new(16, glyphs, &coverage).unwrap());
+    let (width, mut reached, mut highest) = (60, 0.0, 0.0);
+    for seed in 1..=12 {
+        let picture = noise(width * HEIGHT, seed);
+        let options = Options { style: Style::Tone, ..line() };
+        engine.convert(&picture, width, &options);
+        let (points, most) = reached_and_highest(&engine, width);
+        reached += points;
+        highest += most;
+    }
+    assert!(reached > highest * 0.97 && reached <= highest + 0.1, "{reached} / {highest}");
+}
+
+#[test]
+fn shade_picks_up_faint_marks_as_detail_grows() {
+    let width = 80;
+    let picture: Vec<u8> = (0..width * HEIGHT * 6)
+        .map(|i| match i % width {
+            0..8 => 0,
+            x if x % 8 == 4 => 130,
+            _ => 230,
+        })
+        .collect();
+    let mut engine = Engine::new(sheet(true));
+    let mut ink = |detail| {
+        engine.convert(&picture, width, &Options { detail, ..Options::default() });
+        ink_in_columns(&engine, width, 16..72)
+    };
+    let (few, many) = (ink(0.0), ink(1.0));
+    assert!(many > few + 50.0, "{few} / {many}");
+}
+
+#[test]
+fn shade_follows_a_scene_that_gets_darker() {
+    let width = 160;
+    let scene = |bright: u8| -> Vec<u8> {
+        (0..width * HEIGHT * 6).map(|i| if i % width < 80 { 10 } else { bright }).collect()
+    };
+    let options = Options { stability: 0.3, ..Options::default() };
+    let mut engine = Engine::new(sheet(true));
+    engine.convert(&scene(250), width, &options);
+    engine.convert(&scene(90), width, &options);
+    let mut fresh = Engine::new(sheet(true));
+    fresh.convert(&scene(90), width, &options);
+    assert_eq!(engine.target(), fresh.target());
 }

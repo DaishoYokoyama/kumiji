@@ -31,7 +31,7 @@ export function createWork() {
       const next = AaEngine.create(instance, sheet);
       engine?.free();
       engine = next;
-      return { chars: engine.chars };
+      return { chars: engine.chars, dots: engine.dots, grain: engine.grain };
     },
     convert({ pixels, width, height, options, part, parts, withTarget }) {
       const started = performance.now();
@@ -52,6 +52,8 @@ export function createWork() {
 export class AaPool {
   #members;
   chars = [];
+  dots = 1;
+  grain = 1;
   #spare = [];
   #races = new Map();
   #shared = 1;
@@ -83,12 +85,12 @@ export class AaPool {
 
   async use(sheet) {
     const answers = await Promise.all(this.#members.map((member) => member.ask("use", { sheet })));
-    this.chars = answers[0].chars;
+    Object.assign(this, answers[0]);
     this.#races.clear();
   }
 
   /**
-   * pixels はRGBAの画素。options は AaEngine の convert と同じ。
+   * pixels はRGBAの画素で、height は「行数 × dots」。options は AaEngine の convert と同じ。
    *
    * 前の結果を待たずに次を渡してもよい。渡した順に返る。
    */
