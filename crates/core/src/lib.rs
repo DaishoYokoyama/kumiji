@@ -21,7 +21,7 @@ use solve::Solver;
 /// 絵のどこを文字で写すか。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
-    /// 暗い所だけを塗り、明るい所を白く残す。何の絵かが、いちばん伝わりやすい。
+    /// 暗い所だけを塗り、明るい所を白く残す。
     Shade,
     /// 輪郭を取り出し、線の形に合う文字を選ぶ。
     Line,
@@ -63,7 +63,7 @@ impl Options {
             prune: self.prune.max(0.0),
             outline: self.outline.max(0.0),
             brightness: self.brightness.clamp(-1.0, 1.0),
-            contrast: self.contrast.max(0.0),
+            contrast: self.contrast.clamp(0.0, 1e3),
             ink: self.ink.max(0.0),
             whitespace: self.whitespace.max(0.0),
             ..self
@@ -156,8 +156,7 @@ impl Engine {
     /// 明るさの画像（0が黒、255が白）を文字に変える。
     ///
     /// 絵の1点は、文字の [`Sheet::grain`] ピクセル四方にあたる。高さは [`Sheet::dots`] の倍数に
-    /// 切り捨てる。大きさが前回と同じなら、
-    /// `stability` のぶんだけ前回の結果を保つ。
+    /// 切り捨てる。大きさが前回と同じなら、`stability` のぶんだけ前回の結果を保つ。
     pub fn convert(&mut self, luma: &[u8], width: usize, options: &Options) -> &Art {
         self.convert_part(luma, width, options, 0, 1)
     }
@@ -238,7 +237,9 @@ impl Engine {
         if row >= self.art.row_ends.len() || x >= width {
             return Vec::new();
         }
-        self.solver.candidates(&self.sheet, row, width, x, count)
+        let size = self.width * self.sheet.dots();
+        let strip = &self.target.map()[row * size..][..size];
+        self.solver.candidates(&self.sheet, strip, width, x, count)
     }
 
     pub fn text(&self) -> String {

@@ -15,8 +15,8 @@ const MARGIN: f32 = 0.1;
 const FEWEST_BLOCKS: usize = 16;
 /// `tests/engine.rs` と `examples/optimality.rs` にも同じ値がある。
 const PER_MARK: f32 = 0.4;
-/// 前のフレームとの違いがこれ以下の列は、変わっていないとみなす。
-const UNMOVED: f32 = 0.06;
+/// 絵の値の最大に対する割合。
+const UNMOVED: f32 = 0.1;
 const AHEAD: usize = 16;
 
 pub struct Solver {
@@ -29,6 +29,7 @@ pub struct Solver {
     rows: Vec<Traced>,
     /// 列の整数の1が表す大きさ。
     unit: f32,
+    brightest: f32,
     paths: Paths,
     products: [Products; 2],
     /// 送り幅の種類ごとの、送り幅と、白い所での点数。
@@ -111,6 +112,7 @@ impl Solver {
             seats,
             rows: Vec::new(),
             unit: 0.0,
+            brightest: 0.0,
             paths: Paths::default(),
             products: Default::default(),
             advances,
@@ -133,6 +135,7 @@ impl Solver {
             self.rows.clear();
             self.rows.resize_with(rows, Traced::default);
             (self.unit, self.mark_cost) = (unit, mark_cost);
+            self.brightest = brightest;
             self.blank_scores = (self.basis.classes.iter())
                 .map(|class| if class.blank.is_some() { mark_cost } else { -class.lightest })
                 .collect();
@@ -143,7 +146,7 @@ impl Solver {
     ///
     /// `settle` が true なら、わずかな違いは無視する。
     pub fn trace(&mut self, row: usize, strip: &[f32], dots: usize, settle: bool) -> bool {
-        let Self { basis, rows, unit, grain, .. } = self;
+        let Self { basis, rows, unit, brightest, grain, .. } = self;
         let traced = &mut rows[row];
         let reach = basis.reach();
         let kinds = basis.classes.len();
@@ -156,7 +159,7 @@ impl Solver {
             traced.ready.clear();
             traced.ready.resize((dots + 1) * *grain, false);
         }
-        let limit = if settle && known { UNMOVED / *unit } else { 0.0 };
+        let limit = if settle && known { UNMOVED * *brightest / *unit } else { 0.0 };
         let per_unit = 1.0 / *unit;
         let mut changed = !known;
         // ここより左の位置は、もう計算し直すことにした。
@@ -258,9 +261,10 @@ impl Solver {
                 let glyph = kept.glyph as usize;
                 let end = x + sheet.glyphs()[glyph].advance as usize;
                 let space = (Some(glyph) == self.lone_space) as usize;
-                let total = if space == 1 { plain } else { base + self.score(&traced, glyph, x) }
-                    - PER_GLYPH
-                    + stability;
+                let total =
+                    if space == 1 { plain } else { base + self.score(&traced.columns, glyph, x) }
+                        - PER_GLYPH
+                        + stability;
                 if total > best[space][end] {
                     best[space][end] = total;
                     worth[end] = larger(worth[end], total - cost[end]);
@@ -301,7 +305,7 @@ impl Solver {
                 true => step.which,
                 false => {
                     let class = &self.basis.classes[step.which as usize];
-                    self.best_glyph(&traced, class, x - class.advance)
+                    self.best_glyph(&traced.columns, class, x - class.advance)
                 }
             };
             x -= sheet.glyphs()[glyph as usize].advance as usize;
@@ -316,15 +320,22 @@ impl Solver {
     pub fn candidates(
         &self,
         sheet: &Sheet,
-        row: usize,
+        strip: &[f32],
         width: usize,
         x: usize,
         count: usize,
     ) -> Vec<(u32, f32)> {
+        let dots = width / self.grain;
+        let mut columns: Vec<Column> = (0..dots.next_multiple_of(LANES))
+            .step_by(LANES)
+            .flat_map(|start| self.basis.columns(strip, dots, start, 1.0 / self.unit))
+            .collect();
+        columns.truncate(dots);
+        columns.resize(dots + self.basis.reach(), Column::default());
         let mut scored: Vec<(u32, f32)> = (sheet.glyphs().iter().enumerate())
             .filter(|&(glyph, _)| Some(glyph) != self.lone_space)
             .filter(|(_, shape)| x + shape.advance as usize <= width)
-            .map(|(glyph, _)| (glyph as u32, self.score(&self.rows[row], glyph, x)))
+            .map(|(glyph, _)| (glyph as u32, self.score(&columns, glyph, x)))
             .collect();
         scored.sort_by(|a, b| b.1.total_cmp(&a.1));
         scored.truncate(count);
@@ -412,14 +423,14 @@ impl Solver {
     /// `x` から置くときの、`block` 番目の組の点数を順に返す。空白以外の文字の減点は入れない。
     fn block_scores<'a>(
         &'a self,
-        traced: &Traced,
+        columns: &[Column],
         x: usize,
         blocks: Range<usize>,
     ) -> impl Iterator<Item = [f32; LANES]> + 'a {
         let left = x / self.grain;
         let share = (x % self.grain) as f32 / self.grain as f32;
         let unit = self.score_unit();
-        let features = [left, left + 1].map(|column| self.basis.features(&traced.columns, column));
+        let features = [left, left + 1].map(|column| self.basis.features(columns, column));
         let twins = blocks.start / 2..blocks.end.div_ceil(2);
         let skipped = blocks.start % 2;
         twins
@@ -440,17 +451,17 @@ impl Solver {
             })
     }
 
-    fn score(&self, traced: &Traced, glyph: usize, x: usize) -> f32 {
+    fn score(&self, columns: &[Column], glyph: usize, x: usize) -> f32 {
         let Some((block, lane)) = self.seats[glyph] else { return 0.0 };
         let block = block as usize;
-        let mut scores = self.block_scores(traced, x, block..block + 1);
+        let mut scores = self.block_scores(columns, x, block..block + 1);
         scores.next().map_or(0.0, |scores| scores[lane as usize]) - self.mark_cost
     }
 
-    fn best_glyph(&self, traced: &Traced, class: &Class, x: usize) -> u16 {
+    fn best_glyph(&self, columns: &[Column], class: &Class, x: usize) -> u16 {
         let mut found = class.blank.map_or((f32::NEG_INFINITY, 0), |blank| (self.mark_cost, blank));
         let blocks = &self.basis.blocks[class.blocks.clone()];
-        for (scores, block) in self.block_scores(traced, x, class.blocks.clone()).zip(blocks) {
+        for (scores, block) in self.block_scores(columns, x, class.blocks.clone()).zip(blocks) {
             for (score, glyph) in scores.into_iter().zip(block.glyphs) {
                 if score > found.0 {
                     found = (score, glyph);
@@ -512,7 +523,6 @@ impl Basis {
 
 fn multiply(rows: &[Row], features: &[Number]) -> [Sum; LANES] {
     let mut sums = [Sum::default(); LANES];
-    // 4組ずつにすると、くり返しの手間が減って速い。
     let steps = rows.as_chunks::<4>().0.iter().zip(features.as_chunks::<8>().0);
     for (rows, features) in steps {
         for (row, pair) in rows.iter().zip(features.as_chunks::<2>().0) {
@@ -601,8 +611,8 @@ mod tests {
                     }
                     for (kind, class) in solver.basis.classes.iter().enumerate() {
                         let kept = traced.scores[x * solver.basis.classes.len() + kind];
-                        let glyph = solver.best_glyph(&traced, class, x) as usize;
-                        let fresh = solver.score(&traced, glyph, x) + solver.mark_cost;
+                        let glyph = solver.best_glyph(&traced.columns, class, x) as usize;
+                        let fresh = solver.score(&traced.columns, glyph, x) + solver.mark_cost;
                         let fresh =
                             if class.blank == Some(glyph as u16) { PER_MARK } else { fresh };
                         assert!(

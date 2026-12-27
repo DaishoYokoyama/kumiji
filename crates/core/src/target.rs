@@ -4,6 +4,8 @@ use crate::lines::Lines;
 use crate::{Options, Style};
 
 const LINE_INK: f32 = 0.85;
+/// 画の少ない文字だけのとき、文字の濃さに合わせて塗ると、どの文字も点数が0を下回る。
+const LEAST_SOLID: f32 = 0.4;
 
 #[derive(Default)]
 pub struct Target {
@@ -45,8 +47,9 @@ impl Target {
             }
             Style::Shade => {
                 self.shade(luma, width, options, settle);
-                self.ink.iter_mut().for_each(|value| *value *= densest_ink * ink);
-                densest_ink * ink
+                let solid = densest_ink.max(LEAST_SOLID) * ink;
+                self.ink.iter_mut().for_each(|value| *value *= solid);
+                solid
             }
             Style::Tone => {
                 self.read(luma, options.invert);
@@ -76,7 +79,6 @@ impl Target {
         self.ink.extend(luma.iter().map(|&value| (value ^ flip) as f32 * (1.0 / 255.0)));
     }
 
-    /// 暗い所を塗り、明るい所を白く残す。どこからを暗いとするかは、まわりの明るさに合わせて動かす。
     fn shade(&mut self, luma: &[u8], width: usize, options: &Options, settle: bool) {
         const FINE: f32 = 0.6;
         const COARSE: f32 = 2.0;
@@ -119,7 +121,6 @@ impl Target {
     }
 }
 
-/// 広い範囲の平均の濃さ。
 struct Surround {
     /// 升目の段ごとに、横方向だけ点の細かさに広げたもの。
     bands: Vec<f32>,

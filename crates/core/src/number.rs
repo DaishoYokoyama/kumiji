@@ -50,7 +50,6 @@ mod imp {
         column(i16x8_narrow_i32x4(low, high))
     }
 
-    /// 行と列を入れ替える。
     pub fn transpose(rows: &[Column; LANES]) -> [Column; LANES] {
         let [a, b, c, d, e, f, g, h] = rows.map(load);
         let pair = |a, b| {
@@ -119,7 +118,6 @@ mod imp {
         values.map(|value| (value * scale).trunc())
     }
 
-    /// 行と列を入れ替える。
     pub fn transpose(rows: &[Column; LANES]) -> [Column; LANES] {
         std::array::from_fn(|x| rows.map(|row| row[x]))
     }

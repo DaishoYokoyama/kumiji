@@ -793,16 +793,53 @@ fn shade_picks_up_faint_marks_as_detail_grows() {
 }
 
 #[test]
-fn shade_follows_a_scene_that_gets_darker() {
+fn shade_follows_a_scene_whose_range_changes() {
     let width = 160;
-    let scene = |bright: u8| -> Vec<u8> {
-        (0..width * HEIGHT * 6).map(|i| if i % width < 80 { 10 } else { bright }).collect()
+    let scene = |[dark, bright]: [u8; 2]| -> Vec<u8> {
+        (0..width * HEIGHT * 6).map(|i| if i % width < 80 { dark } else { bright }).collect()
     };
     let options = Options { stability: 0.3, ..Options::default() };
+    for (before, after) in [([10, 250], [10, 90]), ([10, 250], [170, 250])] {
+        let mut engine = Engine::new(sheet(true));
+        engine.convert(&scene(before), width, &options);
+        engine.convert(&scene(after), width, &options);
+        let mut fresh = Engine::new(sheet(true));
+        fresh.convert(&scene(after), width, &options);
+        assert_eq!(engine.target(), fresh.target());
+    }
+}
+
+#[test]
+fn candidates_follow_the_last_picture_in_every_row_and_style() {
+    let width = 40;
     let mut engine = Engine::new(sheet(true));
-    engine.convert(&scene(250), width, &options);
-    engine.convert(&scene(90), width, &options);
-    let mut fresh = Engine::new(sheet(true));
-    fresh.convert(&scene(90), width, &options);
-    assert_eq!(engine.target(), fresh.target());
+    engine.convert(&[0; 40 * HEIGHT * 4], width, &line());
+    for style in [Style::Ramp, Style::Tone] {
+        for (level, expected) in [(0, '■'), (255, '\u{3000}')] {
+            let options = Options { style, ..line() };
+            let picture: Vec<u8> = (0..width * HEIGHT * 4)
+                .map(|i| if i % width < 30 { level } else { 255 - level })
+                .collect();
+            engine.convert_part(&picture, width, &options, 1, 2);
+            for row in 0..4 {
+                let glyph = engine.candidates(row, 8, 1)[0].0;
+                assert_eq!(engine.sheet().glyphs()[glyph as usize].ch, expected, "{style:?} {row}");
+            }
+        }
+    }
+}
+
+#[test]
+fn shade_fills_dark_areas_even_with_a_faint_glyph_alone() {
+    let glyphs = vec![Glyph { ch: ' ', advance: 8 }, Glyph { ch: '.', advance: 8 }];
+    let mut coverage = vec![0; 8 * HEIGHT * 2];
+    [27, 28, 35, 36].iter().for_each(|dot| coverage[8 * HEIGHT + dot] = 255);
+    let mut engine = Engine::new(Sheet::new(HEIGHT, glyphs, &coverage).unwrap());
+    let width = 80;
+    let picture: Vec<u8> =
+        (0..width * HEIGHT * 4).map(|i| if i % width < 40 { 20 } else { 240 }).collect();
+    engine.convert(&picture, width, &Options::default());
+    for line in engine.text().lines() {
+        assert_eq!(line.trim_end(), ".....");
+    }
 }

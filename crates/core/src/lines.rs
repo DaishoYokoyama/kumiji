@@ -216,7 +216,6 @@ impl Lines {
 }
 
 impl Lines {
-    /// 線の中心は点と点の間にもあるので、線と直角の向きの2点に分けて置く。
     fn draw(&mut self, peak: Peak, width: usize, strength: f32) {
         let at = peak.y as usize * width + peak.x as usize;
         let bend = |step: usize| {
