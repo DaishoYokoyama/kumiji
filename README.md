@@ -25,18 +25,27 @@ kumiji matches the shapes of characters, not just their brightness, and optimize
 
 ## Usage
 
+Render a canvas as text:
+
+```js
+function frame(time) {
+  draw(scene, time); // your own drawing, on a small offscreen canvas
+  engine.input(width, height).set(scene.getImageData(0, 0, width, height).data);
+  const lines = engine.lines(engine.convert({ stability: 0.3 }));
+
+  screen.clearRect(0, 0, screen.canvas.width, screen.canvas.height);
+  lines.forEach((line, row) => screen.fillText(line, 0, row * 16 + sheet.baseline));
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+```
+
+With three.js or any WebGL canvas, `draw` renders the scene, then copies it over with `scene.drawImage(renderer.domElement, 0, 0, width, height)`.
+
 Command line, with Rust 1.88 or later:
 
 ```sh
 cargo run --release -p kumiji-cli -- web/astronaut.jpg --rows 60
-```
-
-Browser:
-
-```js
-const engine = AaEngine.create(instance, sheet);
-engine.input(width, height).set(pixels);
-const lines = engine.lines(engine.convert());
 ```
 
 Rust:

@@ -31,7 +31,68 @@ npx http-server web
 
 kumiji is not on npm. Copy `engine.js`, `pool.js` and `worker.js` from `web/`, along with the built `kumiji.wasm`, into your site.
 
-For video, use `AaPool`, which splits the rows across workers.
+### Render a canvas as text
+
+A complete page. It also needs `aa-lattice-gothic.woff2` and `glyphs.txt` from `web/`. Replace `draw` with your own drawing.
+
+```html
+<!DOCTYPE html>
+<canvas id="screen"></canvas>
+<script type="module">
+import { AaEngine, sheetFromFont } from "./engine.js";
+
+const face = new FontFace("AA Lattice Gothic", "url(./aa-lattice-gothic.woff2)");
+document.fonts.add(await face.load());
+const font = "16px 'AA Lattice Gothic'";
+const glyphs = await (await fetch("./glyphs.txt")).text();
+const chars = new Set(glyphs.replaceAll("\n", ""));
+const sheet = sheetFromFont(document.createElement("canvas").getContext("2d"), font, 16, chars);
+const { instance } = await WebAssembly.instantiateStreaming(fetch("./kumiji.wasm"));
+const engine = AaEngine.create(instance, sheet);
+
+const height = 30 * engine.dots; // 30 rows
+const width = height * 2;
+const scene = new OffscreenCanvas(width, height).getContext("2d", { willReadFrequently: true });
+const screen = document.getElementById("screen").getContext("2d");
+screen.canvas.width = width * engine.grain;
+screen.canvas.height = 30 * 16;
+screen.font = font;
+screen.fontKerning = "none";
+
+function draw(scene, time) {
+  scene.clearRect(0, 0, width, height);
+  scene.beginPath();
+  scene.arc(width / 2 + Math.sin(time / 900) * width / 4, height / 2, height / 3, 0, Math.PI * 2);
+  scene.fill();
+}
+
+function frame(time) {
+  draw(scene, time); // your own drawing, on a small offscreen canvas
+  engine.input(width, height).set(scene.getImageData(0, 0, width, height).data);
+  const lines = engine.lines(engine.convert({ stability: 0.3 }));
+
+  screen.clearRect(0, 0, screen.canvas.width, screen.canvas.height);
+  lines.forEach((line, row) => screen.fillText(line, 0, row * 16 + sheet.baseline));
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+```
+
+For a WebGL canvas, including three.js, render inside `draw` and copy the result in the same call. Otherwise the canvas may already be blank.
+
+```js
+function draw(scene, time) {
+  renderer.render(world, camera);
+  scene.drawImage(renderer.domElement, 0, 0, width, height);
+}
+```
+
+Dark areas become dense characters. For light text on a dark page, pass `invert: true` to `convert` and set `screen.fillStyle` to a light color.
+
+### Use workers
+
+For video or large pictures, use `AaPool`, which splits the rows across workers.
 
 ```js
 import { sheetFromFont } from "./engine.js";
@@ -49,18 +110,7 @@ const { data } = context.getImageData(0, 0, width, height);
 const { lines } = await pool.convert(data, width, height, { stability: 0.3 });
 ```
 
-If you don't need workers, use `AaEngine` directly. `sheet` and `data` are the same as above, and the height must be rows × `engine.dots`.
-
-```js
-import { AaEngine } from "./engine.js";
-
-const { instance } = await WebAssembly.instantiateStreaming(fetch("./kumiji.wasm"));
-const engine = AaEngine.create(instance, sheet);
-engine.input(width, height).set(data);
-const lines = engine.lines(engine.convert({ stability: 0.3 }));
-```
-
-For a WebGL canvas or a `<video>`, first scale it down onto a 2D canvas with `drawImage`.
+For a `<video>`, first scale it down onto a 2D canvas with `drawImage`.
 
 ## Rust
 
