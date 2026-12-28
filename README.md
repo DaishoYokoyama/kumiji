@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://daishoyokoyama.github.io/kumiji/"><img src="docs/hero.gif" width="100%" alt="Hokusai's Great Wave drawn entirely in text. It rises, breaks and falls back"></a>
+  <a href="https://daishoyokoyama.github.io/kumiji/"><img src="docs/hero.gif" width="100%" alt="Hokusai's Great Wave drawn entirely in text. It swells and ebbs like ink on paper"></a>
 </p>
 
 <h1 align="center">kumiji</h1>
