@@ -1,9 +1,11 @@
+use std::cell::Cell;
 use std::ops::Range;
 
-use crate::basis::{Basis, Class, DOWN, RANK, Twin, WEIGHT_ONE};
+use crate::basis::{Basis, Class, DOWN, MEMBERS, RANK, TWIN, Twin, WEIGHT_ONE};
 use crate::filter::larger;
 use crate::number::{
-    Column, LANES, Number, Row, Sum, add_products, apart, energy, real, round, shrink, transpose,
+    Column, Group, LANES, Number, Row, Sum, add_products, apart, blend, energy, highest,
+    highest_between, real, round, shrink, transpose, whole,
 };
 use crate::{Placed, Sheet};
 
@@ -11,8 +13,9 @@ const PER_GLYPH: f32 = 1e-3;
 /// Expected share of the picture's sum of squares that later characters can turn into score.
 const GAIN: f32 = 0.8;
 const MARGIN: f32 = 0.1;
-/// With fewer glyph blocks than this, skipping positions lowers the score a lot.
-const FEWEST_BLOCKS: usize = 16;
+/// With fewer groups of up to 8 glyphs of the same width than this, skipping positions lowers the
+/// score a lot.
+const FEWEST_GROUPS: usize = 16;
 /// `tests/engine.rs` and `examples/optimality.rs` have the same value too.
 const PER_MARK: f32 = 0.4;
 /// Differences up to this count as unchanged: `UNMOVED` as a picture value, or `UNMOVED_SHARE` of
@@ -22,19 +25,25 @@ const UNMOVED_SHARE: f32 = 0.15;
 /// Once every this many frames, even the smallest difference is picked up, so that ignored
 /// differences do not linger.
 const REFRESH: usize = 32;
-const AHEAD: usize = 16;
 
 pub struct Solver {
     basis: Basis,
     grain: usize,
+    /// How far features are shifted right to fit in an `i16`.
+    shift: u32,
     /// Index of the half-width space. Message boards strip leading and repeated half-width spaces,
     /// so it is handled separately.
     lone_space: Option<usize>,
-    /// Block number and index within the block for each glyph. None for blanks.
-    seats: Vec<Option<(u16, u8)>>,
+    /// Index of each glyph among the members of all blocks. None for blanks.
+    seats: Vec<Option<u32>>,
     rows: Vec<Traced>,
     /// The magnitude that an integer 1 in a column stands for.
     unit: f32,
+    /// The smallest `unit` that keeps `starts` within 2^26. Added to a product, which is at most
+    /// 2^27, that still fits in an `i32` when weighted by [`Self::shares`].
+    finest: f32,
+    /// The sums of squares of the glyphs, negative and in the unit of [`Products`].
+    starts: Vec<Sums>,
     brightest: f32,
     frame: usize,
     paths: Paths,
@@ -55,7 +64,40 @@ struct Paths {
     /// Score that the picture up to here should have yielded.
     cost: Vec<f32>,
     /// The best score minus `cost`.
-    worth: Vec<f32>,
+    worth: Worth,
+}
+
+#[derive(Default)]
+struct Worth {
+    values: Vec<f32>,
+    /// The highest value right of the last position asked for, and where it is.
+    top: (f32, usize),
+}
+
+impl Worth {
+    fn clear(&mut self, length: usize) {
+        self.values.clear();
+        self.values.resize(length, f32::NEG_INFINITY);
+        self.top = (f32::NEG_INFINITY, 0);
+    }
+
+    fn raise(&mut self, at: usize, value: f32) {
+        self.values[at] = larger(self.values[at], value);
+        if value >= self.top.0 {
+            self.top = (value, at);
+        }
+    }
+
+    /// The highest value among the `count` positions right of `x`. No value lies further right.
+    fn highest_after(&mut self, x: usize, count: usize) -> f32 {
+        if self.top.1 <= x {
+            self.top = (f32::NEG_INFINITY, x);
+            for at in x + 1..=x + count {
+                self.raise(at, self.values[at]);
+            }
+        }
+        self.top.0
+    }
 }
 
 /// The last character of the best-scoring sequence up to a position.
@@ -90,13 +132,18 @@ struct Traced {
     /// `[position * class count + class]`. Score of the best matching glyph in each class.
     scores: Vec<f32>,
     ready: Vec<bool>,
+    /// Features of the picture from each column on, once computed.
+    features: Vec<Cell<Option<[Number; RANK]>>>,
 }
 
-/// Dot products of all glyphs with the picture from a column onward.
+/// Scores of the glyphs of one [`Twin`], in units of [`Solver::score_unit`].
+type Sums = [[Sum; LANES]; 2];
+
+/// Scores of all glyphs placed at `x`, before the penalty for non-blank characters.
 #[derive(Default)]
 struct Products {
-    column: usize,
-    sums: Vec<[Sum; LANES]>,
+    x: usize,
+    sums: Vec<Sums>,
 }
 
 impl Solver {
@@ -105,20 +152,25 @@ impl Solver {
         let lone_space = find('\u{3000}').and(find(' '));
         let basis = Basis::new(sheet, lone_space);
         let mut seats = vec![None; sheet.glyphs().len()];
-        for (index, block) in basis.blocks.iter().enumerate() {
-            for (lane, &glyph) in block.glyphs.iter().enumerate() {
-                seats[glyph as usize] = Some((index as u16, lane as u8));
-            }
+        for (seat, &glyph) in basis.blocks.iter().flat_map(|block| &block.glyphs).enumerate() {
+            seats[glyph as usize] = Some(seat as u32);
         }
         let advances = basis.classes.iter().map(|class| class.advance).collect();
-        let margin = if basis.blocks.len() < FEWEST_BLOCKS { f32::INFINITY } else { MARGIN };
-        Self {
+        // The basis images are rounded, which can make them slightly longer.
+        let longest = 1.01 * WEIGHT_ONE * (basis.reach() as f32).sqrt();
+        let shift = (longest.log2().ceil() as u32).max(15);
+        let groups = basis.classes.iter().map(|class| class.blocks.len().div_ceil(8 / MEMBERS));
+        let margin = if groups.sum::<usize>() < FEWEST_GROUPS { f32::INFINITY } else { MARGIN };
+        let mut solver = Self {
             basis,
             grain: sheet.grain(),
+            shift,
             lone_space,
             seats,
             rows: Vec::new(),
-            unit: 0.0,
+            unit: 1.0,
+            finest: 0.0,
+            starts: Vec::new(),
             brightest: 0.0,
             frame: 0,
             paths: Paths::default(),
@@ -127,7 +179,11 @@ impl Solver {
             blank_scores: Vec::new(),
             mark_cost: PER_MARK,
             margin,
-        }
+        };
+        let energies = solver.basis.blocks.iter().flat_map(|block| block.energy);
+        let heaviest = energies.fold(0.0, f32::max);
+        solver.finest = heaviest / solver.score_unit() / (1 << 26) as f32;
+        solver
     }
 
     pub fn basis(&self) -> &Basis {
@@ -137,16 +193,27 @@ impl Solver {
     /// Starts converting one picture. `brightest` is the largest value the picture can take.
     pub fn begin(&mut self, rows: usize, brightest: f32, whitespace: f32) {
         self.frame = self.frame.wrapping_add(1);
+        self.brightest = brightest;
         let mark_cost = PER_MARK * whitespace;
         let longest = brightest.max(1e-6) * (self.basis.dots as f32).sqrt();
-        let unit = longest / i16::MAX as f32;
+        let unit = (longest / i16::MAX as f32).max(self.finest);
         if self.rows.len() != rows || (self.unit, self.mark_cost) != (unit, mark_cost) {
             self.rows.clear();
             self.rows.resize_with(rows, Traced::default);
             (self.unit, self.mark_cost) = (unit, mark_cost);
-            self.brightest = brightest;
             self.blank_scores = (self.basis.classes.iter())
                 .map(|class| if class.blank.is_some() { mark_cost } else { -class.lightest })
+                .collect();
+            let score_unit = self.score_unit();
+            self.starts = (self.basis.blocks.chunks(TWIN))
+                .map(|blocks| {
+                    let mut start = Sums::default();
+                    let energies = blocks.iter().flat_map(|block| block.energy);
+                    for (start, energy) in start.as_flattened_mut().iter_mut().zip(energies) {
+                        *start = -whole(energy / score_unit);
+                    }
+                    start
+                })
                 .collect();
         }
     }
@@ -167,6 +234,8 @@ impl Solver {
             traced.scores.resize((dots + 1) * *grain * kinds, 0.0);
             traced.ready.clear();
             traced.ready.resize((dots + 1) * *grain, false);
+            traced.features.clear();
+            traced.features.resize(dots + 1, Cell::default());
         }
         let refresh = (row + *frame).is_multiple_of(REFRESH);
         let limit = if settle && known && !refresh {
@@ -190,6 +259,7 @@ impl Solver {
                     let first = (x.saturating_sub(reach) * *grain).max(stale);
                     stale = (x + 1) * *grain;
                     traced.ready[first..stale].fill(false);
+                    traced.features[first / *grain..=x].fill(Cell::default());
                 }
             }
         }
@@ -232,7 +302,7 @@ impl Solver {
         let mut traced = std::mem::take(&mut self.rows[row]);
         let kinds = self.basis.classes.len();
         let widest = self.basis.classes.last().map_or(0, |class| class.advance);
-        self.products.iter_mut().for_each(|products| products.column = usize::MAX);
+        self.products.iter_mut().for_each(|products| products.x = usize::MAX);
 
         let Paths { mut best, mut from, mut cost, mut worth } = std::mem::take(&mut self.paths);
         for (best, from) in best.iter_mut().zip(&mut from) {
@@ -250,9 +320,7 @@ impl Solver {
             cost.extend((0..grain).map(|within| left + step * within as f32));
         }
         cost.resize(width + 1, traced.seen[width / grain] * GAIN * grain as f32);
-        worth.clear();
-        let span = widest.next_multiple_of(AHEAD);
-        worth.resize(width + 1 + span, f32::NEG_INFINITY);
+        worth.clear(width + 1 + widest);
 
         let mut previous = previous.iter().peekable();
         for x in 0..width {
@@ -262,46 +330,45 @@ impl Solver {
             if base == f32::NEG_INFINITY {
                 continue;
             }
-            if beaten(&worth[x + 1..][..span], base + margin - cost[x]) {
+            if worth.highest_after(x, widest) > base + margin - cost[x] {
                 continue;
             }
             if let Some(space) = self.lone_space {
                 let end = x + sheet.glyphs()[space].advance as usize;
                 if end <= width && plain - PER_GLYPH > best[1][end] {
                     best[1][end] = plain - PER_GLYPH;
-                    worth[end] = larger(worth[end], best[1][end] - cost[end]);
+                    worth.raise(end, best[1][end] - cost[end]);
                     from[1][end] = Step::glyph(space, 0);
-                }
-            }
-
-            if let Some(kept) = previous.next_if(|placed| placed.x as usize == x) {
-                let glyph = kept.glyph as usize;
-                let end = x + sheet.glyphs()[glyph].advance as usize;
-                let space = (Some(glyph) == self.lone_space) as usize;
-                let total =
-                    if space == 1 { plain } else { base + self.score(&traced.columns, glyph, x) }
-                        - PER_GLYPH
-                        + stability;
-                if total > best[space][end] {
-                    best[space][end] = total;
-                    worth[end] = larger(worth[end], total - cost[end]);
-                    from[space][end] = Step::glyph(glyph, if space == 1 { 0 } else { state });
                 }
             }
 
             if !traced.ready[x] {
                 self.fill_scores(&mut traced, x);
             }
+            if let Some(kept) = previous.next_if(|placed| placed.x as usize == x) {
+                let glyph = kept.glyph as usize;
+                let end = x + sheet.glyphs()[glyph].advance as usize;
+                let space = (Some(glyph) == self.lone_space) as usize;
+                let total =
+                    if space == 1 { plain } else { base + self.kept_score(&traced, glyph, x) }
+                        - PER_GLYPH
+                        + stability;
+                if total > best[space][end] {
+                    best[space][end] = total;
+                    worth.raise(end, total - cost[end]);
+                    from[space][end] = Step::glyph(glyph, if space == 1 { 0 } else { state });
+                }
+            }
+
             let scores = &traced.scores[x * kinds..][..kinds];
             let base = base - mark_cost - PER_GLYPH;
-            let (best, worth) = (&mut best[0][x..], &mut worth[x..]);
-            let (cost, from) = (&cost[x..], &mut from[0][x..]);
+            let (best, from, cost) = (&mut best[0][x..], &mut from[0][x..], &cost[x..]);
             for (kind, (&advance, score)) in self.advances.iter().zip(scores).enumerate() {
                 let Some(best) = best.get_mut(advance) else { break };
                 let total = base + score;
                 if total > *best {
                     *best = total;
-                    worth[advance] = larger(worth[advance], total - cost[advance]);
+                    worth.raise(x + advance, total - cost[advance]);
                     from[advance] = Step::best(kind, state);
                 }
             }
@@ -321,8 +388,9 @@ impl Solver {
             let glyph = match step.is_glyph {
                 true => step.which,
                 false => {
-                    let class = &self.basis.classes[step.which as usize];
-                    self.best_glyph(&traced.columns, class, x - class.advance)
+                    let kind = step.which as usize;
+                    let at = x - self.advances[kind];
+                    self.best_glyph(&traced, kind, at, traced.scores[at * kinds + kind])
                 }
             };
             x -= sheet.glyphs()[glyph as usize].advance as usize;
@@ -349,10 +417,11 @@ impl Solver {
             .collect();
         columns.truncate(dots);
         columns.resize(dots + self.basis.reach(), Column::default());
+        let traced = Traced { columns, ..Traced::default() };
         let mut scored: Vec<(u32, f32)> = (sheet.glyphs().iter().enumerate())
             .filter(|&(glyph, _)| Some(glyph) != self.lone_space)
             .filter(|(_, shape)| x + shape.advance as usize <= width)
-            .map(|(glyph, _)| (glyph as u32, self.score(&columns, glyph, x)))
+            .map(|(glyph, _)| (glyph as u32, self.score(&traced, glyph, x)))
             .collect();
         scored.sort_by(|a, b| b.1.total_cmp(&a.1));
         scored.truncate(count);
@@ -378,129 +447,141 @@ impl Solver {
             }
         }
         let right = (left + reach + 1).min(traced.columns.len());
-        let scores = &mut traced.scores[x * kinds..][..kinds];
+        let kept = x * kinds..(x + 1) * kinds;
         if traced.filled[right] == traced.filled[left] {
-            scores.copy_from_slice(&self.blank_scores);
+            traced.scores[kept].copy_from_slice(&self.blank_scores);
             return;
         }
-        self.multiply(&traced.columns, left);
+        let [near, next] = [x - within, x - within + self.grain];
+        let between = within > 0 && self.products_at(near).is_some();
+        self.multiply(traced, if between { next } else { x });
         let unit = self.score_unit();
-        if within == 0 {
-            let products = self.products_at(left);
-            for (score, class) in scores.iter_mut().zip(&self.basis.classes) {
-                let most = highest(class, |block| {
-                    let energy = &self.basis.blocks[block].energy;
-                    std::array::from_fn(|lane| real(products[block][lane]) * unit - energy[lane])
-                });
-                *score = or_blank(class, most);
+        let classes = traced.scores[kept].iter_mut().zip(&self.basis.classes);
+        if between {
+            let shares = self.shares(x);
+            let unit = unit / self.grain as f32;
+            let [near, next] = [near, next].map(|x| self.products_at(x).unwrap_or_default());
+            for (score, class) in classes {
+                let [near, next] = [near, next].map(|products| &products[class.blocks.clone()]);
+                *score = or_blank(class, real(highest_between(near, next, shares)) * unit);
             }
         } else {
-            self.multiply(&traced.columns, left + 1);
-            let [near, far] = [left, left + 1].map(|column| self.products_at(column));
-            let share = within as f32 / self.grain as f32;
-            let (near_unit, far_unit) = (unit * (1.0 - share), unit * share);
-            for (score, class) in scores.iter_mut().zip(&self.basis.classes) {
-                let most = highest(class, |block| {
-                    let energy = &self.basis.blocks[block].energy;
-                    std::array::from_fn(|lane| {
-                        real(near[block][lane]) * near_unit + real(far[block][lane]) * far_unit
-                            - energy[lane]
-                    })
-                });
-                *score = or_blank(class, most);
+            let products = self.products_at(x).unwrap_or_default();
+            for (score, class) in classes {
+                *score = or_blank(class, real(highest(&products[class.blocks.clone()])) * unit);
             }
         }
     }
 
-    fn products_at(&self, column: usize) -> &[[Sum; LANES]] {
-        &self.products[column % 2].sums
+    /// How much the columns left and right of position `x` count. The sum is [`Self::grain`].
+    fn shares(&self, x: usize) -> [Sum; 2] {
+        let within = x % self.grain;
+        [self.grain - within, within].map(|share| share as Sum)
     }
 
-    /// Puts the dot products of all glyphs with the picture from `column` onward into
-    /// `products[column % 2]`.
-    fn multiply(&mut self, columns: &[Column], column: usize) {
-        let products = &mut self.products[column % 2];
-        if products.column == column {
-            return;
-        }
-        products.column = column;
-        let features = self.basis.features(columns, column);
-        products.sums.clear();
-        products.sums.resize(self.basis.coefficients.len() * 2, [Sum::default(); LANES]);
-        let sums = products.sums.as_chunks_mut::<2>().0;
-        for (sums, twin) in sums.iter_mut().zip(&self.basis.coefficients) {
-            *sums = multiply_twin(twin, &features);
-        }
-    }
-
+    /// The score that 1 in the products stands for.
     fn score_unit(&self) -> f32 {
         let area = (self.grain * self.grain) as f32;
-        2.0 * area * self.unit * (1 << SHIFT) as f32 / WEIGHT_ONE / self.basis.scale
+        2.0 * area * self.unit * (1 << self.shift) as f32 / WEIGHT_ONE / self.basis.scale
     }
 
-    /// Returns the scores of `blocks` in order, for placement at `x`. The penalty for non-blank
-    /// characters is not included.
-    fn block_scores<'a>(
-        &'a self,
-        columns: &[Column],
-        x: usize,
-        blocks: Range<usize>,
-    ) -> impl Iterator<Item = [f32; LANES]> + 'a {
+    /// For each block, the scores at `x`, if they are among the last ones multiplied.
+    fn products_at(&self, x: usize) -> Option<&[Group]> {
+        let products = &self.products[x / self.grain % 2];
+        (products.x == x)
+            .then(|| products.sums.as_flattened().as_flattened().as_chunks::<MEMBERS>().0)
+    }
+
+    /// Prepares the products of all glyphs placed at `x`.
+    fn multiply(&mut self, traced: &Traced, x: usize) {
+        if self.products_at(x).is_some() {
+            return;
+        }
+        let features = self.features_at(traced, x);
+        let products = &mut self.products[x / self.grain % 2];
+        products.x = x;
+        products.sums.clear();
+        let twins = self.basis.coefficients.iter().zip(&self.starts);
+        let scores = twins.map(|(twin, start)| multiply_twin(twin, start, &features));
+        products.sums.extend(scores);
+    }
+
+    fn features_from(&self, traced: &Traced, column: usize) -> [Number; RANK] {
+        let compute = || self.basis.features(&traced.columns, column, self.shift);
+        let Some(kept) = traced.features.get(column) else { return compute() };
+        let features = kept.get().unwrap_or_else(compute);
+        kept.set(Some(features));
+        features
+    }
+
+    /// The features of the picture that a glyph placed at `x` is compared with.
+    fn features_at(&self, traced: &Traced, x: usize) -> [Number; RANK] {
         let left = x / self.grain;
-        let share = (x % self.grain) as f32 / self.grain as f32;
+        let near = self.features_from(traced, left);
+        if x.is_multiple_of(self.grain) {
+            return near;
+        }
+        let far = self.features_from(traced, left + 1);
+        blend(&near, &far, x % self.grain, self.grain)
+    }
+
+    fn twin_scores(&self, twin: usize, features: &[Number; RANK]) -> Sums {
+        multiply_twin(&self.basis.coefficients[twin], &self.starts[twin], features)
+    }
+
+    /// Includes the penalty for non-blank characters.
+    fn score(&self, traced: &Traced, glyph: usize, x: usize) -> f32 {
+        let Some(seat) = self.seats[glyph] else { return 0.0 };
+        let (twin, seat) = (seat as usize / (TWIN * MEMBERS), seat as usize % (TWIN * MEMBERS));
+        let scores = self.twin_scores(twin, &self.features_at(traced, x));
+        real(scores.as_flattened()[seat]) * self.score_unit() - self.mark_cost
+    }
+
+    /// Same as [`Self::score`], but in the row being solved, reads the products if they are there.
+    fn kept_score(&self, traced: &Traced, glyph: usize, x: usize) -> f32 {
+        let Some(seat) = self.seats[glyph] else { return 0.0 };
+        let near = x - x % self.grain;
+        let at = |x| Some(self.products_at(x)?.as_flattened()[seat as usize]);
+        let between = || {
+            let [left, right] = self.shares(x);
+            Some(real(at(near)? * left + at(near + self.grain)? * right) / self.grain as f32)
+        };
+        match at(x).map(real).or_else(between) {
+            Some(sum) => sum * self.score_unit() - self.mark_cost,
+            None => self.score(traced, glyph, x),
+        }
+    }
+
+    /// The glyph of class `kind` that scores `score` at `x`, or else the best one.
+    fn best_glyph(&self, traced: &Traced, kind: usize, x: usize, score: f32) -> u16 {
+        let class = &self.basis.classes[kind];
+        if let Some(blank) = class.blank
+            && score <= self.mark_cost
+        {
+            return blank;
+        }
+        let features = self.features_at(traced, x);
         let unit = self.score_unit();
-        let features = [left, left + 1].map(|column| self.basis.features(columns, column));
-        let twins = blocks.start / 2..blocks.end.div_ceil(2);
-        let skipped = blocks.start % 2;
-        twins
-            .flat_map(move |twin| {
-                let twin = &self.basis.coefficients[twin];
-                let [near, far] = [0, 1].map(|i| multiply_twin(twin, &features[i]));
-                [0, 1].map(|side| {
-                    std::array::from_fn(|lane| {
-                        let (near, far) = (real(near[side][lane]), real(far[side][lane]));
-                        (near * (1.0 - share) + far * share) * unit
-                    })
-                })
-            })
-            .skip(skipped)
-            .zip(&self.basis.blocks[blocks])
-            .map(|(products, block): ([f32; LANES], _)| {
-                std::array::from_fn(|lane| products[lane] - block.energy[lane])
-            })
-    }
-
-    fn score(&self, columns: &[Column], glyph: usize, x: usize) -> f32 {
-        let Some((block, lane)) = self.seats[glyph] else { return 0.0 };
-        let block = block as usize;
-        let mut scores = self.block_scores(columns, x, block..block + 1);
-        scores.next().map_or(0.0, |scores| scores[lane as usize]) - self.mark_cost
-    }
-
-    fn best_glyph(&self, columns: &[Column], class: &Class, x: usize) -> u16 {
-        let mut found = class.blank.map_or((f32::NEG_INFINITY, 0), |blank| (self.mark_cost, blank));
-        let blocks = &self.basis.blocks[class.blocks.clone()];
-        for (scores, block) in self.block_scores(columns, x, class.blocks.clone()).zip(blocks) {
-            for (score, glyph) in scores.into_iter().zip(block.glyphs) {
-                if score > found.0 {
-                    found = (score, glyph);
+        let mut found = (f32::NEG_INFINITY, 0);
+        let Range { start, end } = class.blocks;
+        for twin in start / TWIN..end.div_ceil(TWIN) {
+            let scores = self.twin_scores(twin, &features);
+            let blocks = (twin * TWIN..).zip(scores.as_flattened().as_chunks::<MEMBERS>().0);
+            for (block, scores) in blocks.filter(|(block, _)| class.blocks.contains(block)) {
+                for (sum, glyph) in scores.iter().zip(self.basis.blocks[block].glyphs) {
+                    let value = real(*sum) * unit;
+                    if value == score {
+                        return glyph;
+                    }
+                    if value > found.0 {
+                        found = (value, glyph);
+                    }
                 }
             }
         }
         found.1
     }
 }
-
-/// The length of `ahead` must be a multiple of [`AHEAD`].
-fn beaten(ahead: &[f32], reached: f32) -> bool {
-    ahead
-        .as_chunks::<AHEAD>()
-        .0
-        .iter()
-        .any(|ahead| ahead.iter().fold(false, |any, worth| any | (*worth > reached)))
-}
-
-const SHIFT: u32 = 15;
 
 impl Basis {
     /// The maximum number of columns one glyph covers.
@@ -529,11 +610,11 @@ impl Basis {
         transpose(&rows.map(|row| round(&row, scale)))
     }
 
-    fn features(&self, columns: &[Column], column: usize) -> [Number; RANK] {
+    fn features(&self, columns: &[Column], column: usize, shift: u32) -> [Number; RANK] {
         let window = columns[column..].as_flattened();
         let mut features = [Number::default(); RANK];
         for (features, rows) in features.as_chunks_mut::<LANES>().0.iter_mut().zip(&self.pictures) {
-            *features = multiply(rows, window).map(|sum| shrink(sum, SHIFT));
+            *features = multiply(rows, window).map(|sum| shrink(sum, shift));
         }
         features
     }
@@ -550,24 +631,14 @@ fn multiply(rows: &[Row], features: &[Number]) -> [Sum; LANES] {
     sums
 }
 
-fn multiply_twin(twin: &Twin, features: &[Number; RANK]) -> [[Sum; LANES]; 2] {
-    let mut sums = [[Sum::default(); LANES]; 2];
+fn multiply_twin(twin: &Twin, start: &Sums, features: &[Number; RANK]) -> Sums {
+    let mut sums = *start;
     for (rows, pair) in twin.iter().zip(features.as_chunks::<2>().0) {
         for (sums, row) in sums.iter_mut().zip(rows) {
             add_products(sums, row, *pair);
         }
     }
     sums
-}
-
-fn highest(class: &Class, scores: impl Fn(usize) -> [f32; LANES]) -> f32 {
-    let mut most = [f32::NEG_INFINITY; LANES];
-    for block in class.blocks.clone() {
-        for (most, score) in most.iter_mut().zip(scores(block)) {
-            *most = larger(*most, score);
-        }
-    }
-    most.into_iter().fold(f32::NEG_INFINITY, larger)
 }
 
 #[cfg(test)]
@@ -631,7 +702,7 @@ mod tests {
                 }
                 solver.trace(0, &strip, DOTS, false);
                 let mut traced = std::mem::take(&mut solver.rows[0]);
-                solver.products.iter_mut().for_each(|products| products.column = usize::MAX);
+                solver.products.iter_mut().for_each(|products| products.x = usize::MAX);
                 for x in 0..DOTS * grain {
                     if frame % 3 == 0 && random(3) == 0 {
                         continue;
@@ -641,14 +712,20 @@ mod tests {
                     }
                     for (kind, class) in solver.basis.classes.iter().enumerate() {
                         let kept = traced.scores[x * solver.basis.classes.len() + kind];
-                        let glyph = solver.best_glyph(&traced.columns, class, x) as usize;
-                        let fresh = solver.score(&traced.columns, glyph, x) + solver.mark_cost;
-                        let fresh =
-                            if class.blank == Some(glyph as u16) { PER_MARK } else { fresh };
-                        assert!(
-                            (kept - fresh).abs() < 0.02,
-                            "{grain} {frame} {x}: {kept} / {fresh}"
-                        );
+                        let glyph = solver.best_glyph(&traced, kind, x, kept) as usize;
+                        let stored = solver.kept_score(&traced, glyph, x);
+                        let score = solver.score(&traced, glyph, x);
+                        assert!((stored - score).abs() < 0.02, "{grain} {frame} {x} {glyph}");
+                        for wanted in [kept, f32::INFINITY] {
+                            let glyph = solver.best_glyph(&traced, kind, x, wanted);
+                            let fresh = solver.score(&traced, glyph as usize, x) + PER_MARK;
+                            let blank = class.blank.is_some();
+                            let fresh = if blank { fresh.max(PER_MARK) } else { fresh };
+                            assert!(
+                                (kept - fresh).abs() < 0.02,
+                                "{grain} {frame} {x}: {kept} / {fresh}"
+                            );
+                        }
                     }
                 }
                 solver.rows[0] = traced;

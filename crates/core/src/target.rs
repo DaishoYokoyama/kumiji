@@ -171,12 +171,19 @@ impl Surround {
 }
 
 fn contrast_range(luma: &[u8]) -> [f32; 2] {
-    let mut histogram = [0usize; 256];
-    luma.iter().for_each(|&value| histogram[value as usize] += 1);
+    // Counting equal neighbors in one table would make each addition wait for the one before.
+    let mut histograms = [[0u32; 256]; 4];
+    let (groups, rest) = luma.as_chunks::<4>();
+    for group in groups {
+        for (histogram, &value) in histograms.iter_mut().zip(group) {
+            histogram[value as usize] += 1;
+        }
+    }
+    rest.iter().for_each(|&value| histograms[0][value as usize] += 1);
     let edge = |values: &mut dyn Iterator<Item = usize>| -> f32 {
         let mut passed = 0;
         for value in values {
-            passed += histogram[value];
+            passed += histograms.iter().map(|counts| counts[value] as usize).sum::<usize>();
             if passed * 100 >= luma.len() {
                 return value as f32 / 255.0;
             }

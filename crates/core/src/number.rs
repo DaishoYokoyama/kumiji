@@ -3,6 +3,9 @@
 
 pub const LANES: usize = 8;
 
+/// One value for each of 4 glyphs.
+pub type Group = [Sum; LANES / 2];
+
 /// One picture column, or one value for each of 8 glyphs.
 pub type Column = [Number; LANES];
 
@@ -11,11 +14,28 @@ pub type Row = [Number; LANES * 2];
 
 #[cfg(target_feature = "simd128")]
 mod imp {
-    use super::{Column, LANES, Row};
+    use super::{Column, Group, LANES, Row};
     use std::arch::wasm32::*;
 
     pub type Number = i16;
     pub type Sum = i32;
+
+    pub fn whole(value: f32) -> Sum {
+        value.round() as Sum
+    }
+
+    /// The point `part / parts` of the way from `a` to `b`.
+    pub fn blend<const N: usize>(
+        a: &[Number; N],
+        b: &[Number; N],
+        part: usize,
+        parts: usize,
+    ) -> [Number; N] {
+        const BITS: u32 = 14;
+        let far = ((part << BITS) / parts) as Sum;
+        let near = (1 << BITS) - far;
+        std::array::from_fn(|i| shrink(a[i] as Sum * near + b[i] as Sum * far, BITS))
+    }
 
     pub const fn place(lane: usize, half: usize) -> usize {
         lane * 2 + half
@@ -87,6 +107,29 @@ mod imp {
         sum as f32
     }
 
+    fn group([a, b, c, d]: Group) -> v128 {
+        i32x4(a, b, c, d)
+    }
+
+    // Without intrinsics, these loops turn into shuffles between groups.
+    fn most(groups: impl Iterator<Item = v128>) -> Sum {
+        let most = groups.fold(i32x4_splat(Sum::MIN), |most, group| i32x4_max(most, group));
+        let most = i32x4_max(most, i32x4_shuffle::<2, 3, 0, 1>(most, most));
+        i32x4_extract_lane::<0>(most).max(i32x4_extract_lane::<1>(most))
+    }
+
+    pub fn highest(groups: &[Group]) -> Sum {
+        most(groups.iter().map(|values| group(*values)))
+    }
+
+    /// Same as [`highest`] of the weighted sums of `a` and `b`.
+    pub fn highest_between(a: &[Group], b: &[Group], shares: [Sum; 2]) -> Sum {
+        let shares = shares.map(|share| i32x4_splat(share));
+        most(a.iter().zip(b).map(|(a, b)| {
+            i32x4_add(i32x4_mul(group(*a), shares[0]), i32x4_mul(group(*b), shares[1]))
+        }))
+    }
+
     pub fn add_products(sums: &mut [Sum; LANES], row: &Row, pair: [Number; 2]) {
         let pair = i32x4_splat(pair[0] as u16 as i32 | (pair[1] as i32) << 16);
         let (rows, _) = row.as_chunks::<8>();
@@ -106,10 +149,25 @@ mod imp {
 
 #[cfg(not(target_feature = "simd128"))]
 mod imp {
-    use super::{Column, LANES, Row};
+    use super::{Column, Group, LANES, Row};
+    use crate::filter::larger;
 
     pub type Number = f32;
     pub type Sum = f32;
+
+    pub fn whole(value: f32) -> Sum {
+        value
+    }
+
+    pub fn blend<const N: usize>(
+        a: &[Number; N],
+        b: &[Number; N],
+        part: usize,
+        parts: usize,
+    ) -> [Number; N] {
+        let far = part as f32 / parts as f32;
+        std::array::from_fn(|i| a[i] * (1.0 - far) + b[i] * far)
+    }
 
     pub const fn place(lane: usize, half: usize) -> usize {
         lane + half * LANES
@@ -140,6 +198,26 @@ mod imp {
         sum
     }
 
+    fn most(groups: impl Iterator<Item = Group>) -> Sum {
+        let most = groups.fold([Sum::NEG_INFINITY; LANES / 2], |most, group| {
+            std::array::from_fn(|lane| larger(most[lane], group[lane]))
+        });
+        most.into_iter().fold(Sum::NEG_INFINITY, larger)
+    }
+
+    pub fn highest(groups: &[Group]) -> Sum {
+        most(groups.iter().copied())
+    }
+
+    /// Same as [`highest`] of the weighted sums of `a` and `b`.
+    pub fn highest_between(a: &[Group], b: &[Group], shares: [Sum; 2]) -> Sum {
+        most(
+            a.iter().zip(b).map(|(a, b)| {
+                std::array::from_fn(|lane| a[lane] * shares[0] + b[lane] * shares[1])
+            }),
+        )
+    }
+
     pub fn add_products(sums: &mut [Sum; LANES], row: &Row, pair: [Number; 2]) {
         for (half, number) in row.as_chunks::<LANES>().0.iter().zip(pair) {
             for (sum, value) in sums.iter_mut().zip(half) {
@@ -149,4 +227,7 @@ mod imp {
     }
 }
 
-pub use imp::{Number, Sum, add_products, apart, energy, place, real, round, shrink, transpose};
+pub use imp::{
+    Number, Sum, add_products, apart, blend, energy, highest, highest_between, place, real, round,
+    shrink, transpose, whole,
+};

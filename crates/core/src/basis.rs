@@ -24,7 +24,7 @@ pub struct Basis {
     pub pictures: [Vec<Row>; RANK / LANES],
     pub classes: Vec<Class>,
     pub blocks: Vec<Block>,
-    /// `[i]` belongs to [`Block`] number `i * 2` and the one after it.
+    /// `[i]` belongs to the [`Block`]s from number `i * TWIN` on.
     pub coefficients: Vec<Twin>,
     /// The integer that stands for a coefficient of 1.
     pub scale: f32,
@@ -42,13 +42,18 @@ pub struct Class {
     pub blocks: Range<usize>,
 }
 
+/// Number of glyphs in a [`Block`].
+pub const MEMBERS: usize = LANES / 2;
+/// Number of [`Block`]s in a [`Twin`].
+pub const TWIN: usize = 4;
+
 /// A block of glyphs with the same advance width. Unused slots repeat the last glyph.
 pub struct Block {
-    pub glyphs: [u16; LANES],
-    pub energy: [f32; LANES],
+    pub glyphs: [u16; MEMBERS],
+    pub energy: [f32; MEMBERS],
 }
 
-/// Coefficients of two [`Block`]s, `[component pair][which of the two]`.
+/// Coefficients of [`TWIN`] [`Block`]s, `[component pair][first or last two]`.
 pub type Twin = [[Row; 2]; RANK / 2];
 
 struct Shape {
@@ -156,7 +161,7 @@ impl Basis {
             let (blanks, marks) =
                 class.split_at(class.partition_point(|shape| shape.energy <= 0.0));
             let start = blocks.len();
-            blocks.extend(marks.chunks(LANES).map(Block::new));
+            blocks.extend(marks.chunks(MEMBERS).map(Block::new));
             classes.push(Class {
                 advance: advance(&class[0]),
                 blank: blanks.first().map(|shape| shape.glyph),
@@ -166,15 +171,13 @@ impl Basis {
         }
         let mut parts = vec![[0.0; RANK]; sheet.glyphs().len()];
         shapes.iter().for_each(|shape| parts[shape.glyph as usize] = shape.parts);
-        let coefficients = (blocks.chunks(2))
+        let coefficients = (blocks.chunks(TWIN))
             .map(|blocks| {
                 let mut twin = [[Row::default(); 2]; RANK / 2];
-                for (side, block) in blocks.iter().enumerate() {
-                    for (lane, &glyph) in block.glyphs.iter().enumerate() {
-                        for (i, part) in parts[glyph as usize].iter().enumerate() {
-                            twin[i / 2][side][place(lane, i % 2)] =
-                                (part * scale).round() as Number;
-                        }
+                for (at, &glyph) in blocks.iter().flat_map(|block| &block.glyphs).enumerate() {
+                    for (i, part) in parts[glyph as usize].iter().enumerate() {
+                        twin[i / 2][at / LANES][place(at % LANES, i % 2)] =
+                            (part * scale).round() as Number;
                     }
                 }
                 twin
