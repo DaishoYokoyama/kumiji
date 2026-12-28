@@ -7,7 +7,7 @@ const LINE_HEIGHT = 16;
 const WIDEST = 1920;
 const START = { ...DEFAULTS, rows: 30, stability: 0.3 };
 const LEVELS = {
-  rows: { label: "Rows", min: 10, max: 60, step: 1 },
+  rows: { label: "Rows", min: 10, max: 100, step: 1 },
   detail: { label: "Detail", min: 0, max: 1, styles: ["shade", "line", "tone"] },
   prune: { label: "Drop short lines", min: 0, max: 6, styles: ["line", "tone"] },
   outline: { label: "Outline darkness", min: 0, max: 4, styles: ["tone"] },
@@ -131,6 +131,10 @@ async function open(make, name, scene) {
   }
   source?.close?.();
   source = next;
+  if (scene) {
+    START.rows = scene === "painting" ? 80 : 30;
+    restore("rows");
+  }
   press("scenes", scene);
   showLevels();
   videoFrames = { shown: 0, converted: 0, waiting: false };
@@ -488,6 +492,11 @@ function slider([name, { label, min, max, step = 0.05 }]) {
   return row;
 }
 
+function restore(name) {
+  $(name).value = START[name];
+  $(name).dispatchEvent(new Event("input"));
+}
+
 function press(group, value) {
   for (const button of $(group).children) {
     button.setAttribute("aria-pressed", button.dataset.value === value);
@@ -518,12 +527,7 @@ function bind() {
   });
   choose("views", settings.view, (value) => (settings.view = value));
   $("levels").replaceChildren(...Object.entries(LEVELS).map(slider));
-  $("reset").addEventListener("click", () => {
-    for (const name of Object.keys(LEVELS)) {
-      $(name).value = START[name];
-      $(name).dispatchEvent(new Event("input"));
-    }
-  });
+  $("reset").addEventListener("click", () => Object.keys(LEVELS).forEach(restore));
   choose("charsets", "all", (value) => {
     $("chars").value = "";
     $("chars-note").textContent = "";

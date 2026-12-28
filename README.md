@@ -20,7 +20,7 @@ kumiji matches the shapes of characters, not just their brightness, and optimize
 
 <p align="center">
   <img src="web/crow.jpg" width="49%" alt="Ink painting of a crow on a branch in front of the moon, by Kawanabe Kyōsai">
-  <img src="docs/crow.png" width="49%" alt="The same painting as 70 rows of ASCII art">
+  <img src="docs/crow.png" width="49%" alt="The same painting as 90 rows of ASCII art">
 </p>
 
 ## Usage
