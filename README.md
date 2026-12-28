@@ -19,8 +19,8 @@ Images, video, a live canvas. Japanese ASCII art, every frame.
 kumiji matches the shapes of characters, not just their brightness, and optimizes each line as a whole, mixing characters of different widths. Written in Rust. Runs in the browser as WebAssembly.
 
 <p align="center">
-  <img src="docs/astronaut-gray.jpg" width="49%" alt="Photo of an astronaut">
-  <img src="docs/astronaut.png" width="49%" alt="The same photo as 60 rows of ASCII art">
+  <img src="web/crow.jpg" width="49%" alt="Ink painting of a crow in flight, by Kawanabe Kyōsai">
+  <img src="docs/crow.png" width="49%" alt="The same painting as 60 rows of ASCII art">
 </p>
 
 ## Usage
@@ -45,7 +45,7 @@ With three.js or any WebGL canvas, `draw` renders the scene, then copies it over
 Command line, with Rust 1.88 or later:
 
 ```sh
-cargo run --release -p kumiji-cli -- web/astronaut.jpg --rows 60
+cargo run --release -p kumiji-cli -- web/crow.jpg --rows 60
 ```
 
 Rust:
@@ -60,4 +60,6 @@ Setup and options are in the [docs](docs/usage.md).
 
 ## License
 
-[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). The font is under the [IPA Font License](fonts/README.md). Photo by NASA. The wave is Hokusai's *Under the Wave off Kanagawa*, from [The Met](https://www.metmuseum.org/art/collection/search/45434).
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). The font is under the [IPA Font License](fonts/README.md). The wave is Hokusai's [*Under the Wave off Kanagawa*](https://www.metmuseum.org/art/collection/search/45434) and the crow is Kawanabe Kyōsai's [*Crow Flying in the Snow*](https://www.metmuseum.org/art/collection/search/54640), both public domain images from The Met.
+
+The demo also draws Mona, an ASCII art character from Japanese message boards whose author is unknown. The licenses above grant no rights in the character itself. If you hold rights in it and want it removed, please open an issue.

@@ -509,7 +509,7 @@ function bind() {
   $("scenes").addEventListener("click", ({ target }) => {
     const scene = target.closest("button")?.dataset.value;
     if (!scene) return;
-    const make = () => (scene === "photo" ? scenes.picture(photoUrl) : scenes[scene]());
+    const make = () => (scene === "painting" ? scenes.picture(paintingUrl) : scenes[scene]());
     open(make, target.textContent, scene);
   });
   choose("styles", settings.style, (value) => {
@@ -589,5 +589,5 @@ function bind() {
 }
 
 const spawn = () => new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
-const photoUrl = new URL("./astronaut.jpg", import.meta.url).href;
+const paintingUrl = new URL("./crow.jpg", import.meta.url).href;
 start().catch((error) => say(`Could not start. ${error.message}`));

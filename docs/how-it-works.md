@@ -2,7 +2,7 @@
 
 | Brightness only | kumiji |
 |---|---|
-| <img src="astronaut-ramp.png" width="400" alt="ASCII art that picks each character by the brightness of its cell"> | <img src="astronaut.png" width="400" alt="ASCII art made with kumiji"> |
+| <img src="crow-ramp.png" width="400" alt="ASCII art that picks each character by the brightness of its cell"> | <img src="crow.png" width="400" alt="ASCII art made with kumiji"> |
 
 Most converters cut the picture into a grid and pick one character per cell. kumiji looks at the shapes of the characters and optimizes each row as a whole, mixing characters of different widths. The varying widths of characters like `／`, `i` and `｀` let it put lines where they belong.
 
@@ -13,25 +13,25 @@ Most converters cut the picture into a grid and pick one character per cell. kum
 3. **Solve each row.** The score of a character is how much it reduces the difference from the picture. Dynamic programming finds the sequence with the highest total. Characters can start at any pixel.
 4. **Reduce flicker.** With `stability`, a character that stays where it was in the previous frame gets a bonus, solved together with step 3.
 
-For speed, kumiji works at half the resolution of the font, skips unpromising positions, and reuses the previous frame where nothing changed. The 24-number reduction and the skipping are approximations. Compared with an exhaustive search at the same resolution without them, kumiji reaches 94 to 99% of the best score (line art and photos at 24 rows, measured with `crates/cli/examples/optimality.rs`).
+For speed, kumiji works at half the resolution of the font, skips unpromising positions, and reuses the previous frame where nothing changed. The 24-number reduction and the skipping are approximations. Compared with an exhaustive search at the same resolution without them, kumiji reaches 93 to 99% of the best score (line art and paintings at 24 rows, measured with `crates/cli/examples/optimality.rs`).
 
 In step 3, each position depends on the answers before it, so kumiji uses CPU SIMD instead of the GPU. Rows are independent and can be split across threads.
 
 ## Speed
 
-Median time to choose the characters, in milliseconds, on a 2.3GHz Xeon with Node.js 22 and one thread. The whole picture scrolls sideways during the measurement. Pictures with a still background are faster, because the previous frame can be reused.
+Median time to choose the characters, in milliseconds, on an Apple M5 with Node.js 24 and one thread. The whole picture scrolls sideways during the measurement. Pictures with a still background are faster, because the previous frame can be reused.
 
 | Picture | 24 rows, shade | 24 rows, line | 24 rows, tone | 40 rows, shade | 40 rows, line | 40 rows, tone |
 |---|---:|---:|---:|---:|---:|---:|
-| Line art (square) | 2 | 2 | 2 | 4 | 4 | 5 |
-| Portrait photo (square) | 2 | 3 | 4 | 6 | 8 | 11 |
-| 3:2 photo | 4 | 5 | 6 | 10 | 15 | 18 |
+| Line art (square) | 0.6 | 0.7 | 0.7 | 1.5 | 1.5 | 1.6 |
+| Crow painting (square) | 0.5 | 1.0 | 1.2 | 1.4 | 2.9 | 3.7 |
+| Great Wave (3:2) | 1.4 | 1.9 | 2.4 | 3.5 | 4.7 | 6.5 |
 
 To measure it yourself, build with `node tools/build.mjs`, then run the commands below. The first one needs [@napi-rs/canvas](https://www.npmjs.com/package/@napi-rs/canvas).
 
 ```sh
-node tools/bench-wasm.mjs web/kumiji.wasm <path to @napi-rs/canvas> 40 web/astronaut.jpg
-cargo run --release -p kumiji-cli --example measure -- 40 web/astronaut.jpg
+node tools/bench-wasm.mjs web/kumiji.wasm <path to @napi-rs/canvas> 40 web/crow.jpg
+cargo run --release -p kumiji-cli --example measure -- 40 web/crow.jpg
 ```
 
 ## Compared with other libraries

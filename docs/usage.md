@@ -5,7 +5,7 @@ Building requires Rust 1.88 or later.
 ## Command line
 
 ```sh
-cargo run --release -p kumiji-cli -- web/astronaut.jpg --rows 60 --png out.png
+cargo run --release -p kumiji-cli -- web/crow.jpg --rows 60 --png out.png
 ```
 
 Pick a style with `--style`.
@@ -29,7 +29,7 @@ node tools/build.mjs
 npx http-server web
 ```
 
-kumiji is not on npm. Copy `engine.js`, `pool.js` and `worker.js` from `web/`, along with the built `kumiji.wasm`, into your site.
+kumiji is not on npm. Copy `engine.js`, `pool.js` and `worker.js` from `web/`, along with the built `kumiji.wasm`, into your site. When you publish them, include `licenses.txt`. The bundled font also needs `IPA_Font_License_Agreement_v1.0.txt` and a link to [how to go back to the original font](../fonts/README.md).
 
 ### Render a canvas as text
 
