@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://daishoyokoyama.github.io/kumiji/"><img src="docs/hero.gif" width="100%" alt="Mount Fuji and the sun drawn entirely in text, with waves rolling in front"></a>
+  <a href="https://daishoyokoyama.github.io/kumiji/"><img src="docs/hero.gif" width="100%" alt="Hokusai's Great Wave drawn entirely in text. It rises, breaks and falls back"></a>
 </p>
 
 <h1 align="center">kumiji</h1>
@@ -51,4 +51,4 @@ Setup and options are in the [docs](docs/usage.md).
 
 ## License
 
-[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). The font is under the [IPA Font License](fonts/README.md). Photo by NASA.
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). The font is under the [IPA Font License](fonts/README.md). Photo by NASA. The wave is Hokusai's *Under the Wave off Kanagawa*, from [The Met](https://www.metmuseum.org/art/collection/search/45434).
