@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 古いほうは、Cargo.toml の rust-version と README の「使い方」に揃える。
+        rust: ["1.88", stable]
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install ${{ matrix.rust }} --profile minimal --target wasm32-unknown-unknown
+      - run: rustup default ${{ matrix.rust }}
+      - run: cargo test --locked --config profile.test.package.kumiji.opt-level=1
+      - run: node tools/build.mjs
+
+  deploy:
+    needs: test
+    # 無料プランでは、非公開のリポジトリで GitHub Pages を使えない。
+    if: github.ref == 'refs/heads/main' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    concurrency: pages
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add wasm32-unknown-unknown
+      - run: node tools/build.mjs
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: web
+      - id: deploy
+        uses: actions/deploy-pages@v5

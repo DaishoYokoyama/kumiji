@@ -1,6 +1,18 @@
 # kumiji
 
-動いているcanvasを毎フレーム、日本のアスキーアート（AA）に変えるエンジンです。画像も動画も同じ処理で変換します。Rustで書き、ブラウザではWebAssemblyで動きます。
+画像や動画、動いているcanvasを、日本のアスキーアート（AA）に変えるエンジンです。幅の違う文字を組み合わせて、絵の線や影を写します。Rustで書き、ブラウザではWebAssemblyで動きます。
+
+[デモをブラウザで開く](https://daishoyokoyama.github.io/kumiji/)（手元の画像や動画も試せます。ファイルはどこにも送りません）
+
+![左が動く線画、右が毎フレーム変換したAA](docs/cat.gif)
+
+| 元の写真 | 変換したAA |
+|---|---|
+| <img src="web/astronaut.jpg" width="400" alt="宇宙飛行士の写真"> | <img src="docs/astronaut.png" width="400" alt="写真を変換した40行のAA"> |
+
+- **コマンド:** 画像を変換し、文字で出力します。PNGにも書き出せます。
+- **ブラウザ:** canvas、`<video>`、WebGLの絵を毎フレーム変換します。
+- **Rust:** 画素の明るさの列を渡すと、文字の並びを返します。
 
 ## ほかと違うところ
 
@@ -42,15 +54,19 @@
 
 ## 使い方
 
+Rust 1.88以上が要ります。ブラウザ向けのビルドには、Node.jsも使います。
+
 ### コマンド
 
 ```sh
-cargo run --release -p kumiji-cli -- 写真.jpg --rows 40
+cargo run --release -p kumiji-cli -- web/astronaut.jpg --rows 40
 ```
 
 `--style` は `shade`（影。標準）、`line`（線）、`tone`（濃淡）、`ramp`（明るさだけ。比較用）から選べます。`--png 出力.png` を付けると画像でも書き出します。[見た目の調整](#見た目の調整)もできます。
 
 ### ブラウザ
+
+手元でデモを動かすには、次でビルドし、`http-server` が表示するURLを開きます。
 
 ```sh
 rustup target add wasm32-unknown-unknown   # 初回だけ
@@ -88,6 +104,13 @@ WebGLのcanvasや `<video>` は、2Dのcanvasに `drawImage` で縮めてから�
 
 ### Rust
 
+crates.ioには出していないので、`Cargo.toml` でこのリポジトリを指定します。
+
+```toml
+[dependencies]
+kumiji = { git = "https://github.com/DaishoYokoyama/kumiji" }
+```
+
 ```rust
 use kumiji::{Engine, Options};
 
@@ -96,6 +119,8 @@ let mut engine = Engine::new(sheet);
 engine.convert(&luma, width, &Options::default());
 println!("{}", engine.text());
 ```
+
+`sheet` は `Sheet::new` で作ります。同梱のフォントから作る例は、`crates/cli/src/lib.rs` の `sheet` 関数にあります。
 
 `kumiji` は、画素の列を受け取って文字の並びを返すだけです。依存するクレートはなく、画面にもフォントの読み込みにも触りません。
 
@@ -127,6 +152,7 @@ println!("{}", engine.text());
 | `web/pool.js`、`web/worker.js` | 1枚の変換を複数のワーカーで分担する部分 |
 | `web/demo.js` | デモの画面 |
 | `fonts` | 同梱のフォントと、その作り方 |
+| `docs` | このREADMEの変換例 |
 
 ## 速さ
 
@@ -166,7 +192,7 @@ cargo run --release -p kumiji-cli --example measure -- 40 写真.png
 - Chung・Kwon「Fast Text Placement Scheme for ASCII Art Synthesis」（2022）
 - Alex Harri「ASCII characters are not pixels」（2026）
 
-2010年の論文には米国特許 US8457348 があります。対象は、マスに切った絵を対数極座標のヒストグラムで比べる方法で、このエンジンはどちらも使っていません。Google Patentsでは維持費の未納による失効（Expired - Fee Related）と表示されていますが、公式の台帳では確かめていません。
+2010年の論文には米国特許 US8457348 があります。対象は、マスに切った絵を対数極座標のヒストグラムで文字と比べる方法です。このエンジンは対数極座標のヒストグラムを使っていません。維持費の未納により、2025年6月4日に失効しています（[米国特許商標庁の公報 2025年第30週](https://www.uspto.gov/web/offices/com/sol/og/2025/week30/TOC.htm#ref3)）。
 
 ## ライセンス
 
