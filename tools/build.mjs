@@ -27,7 +27,7 @@ if (single > 0) {
   const strip = (code) => code.replaceAll(/^import .*\n/gm, "").replaceAll(/^export /gm, "");
   const scope = async (name, names) => {
     const code = strip(await read(name, "utf8"));
-    return `const ${names} = (() => {\n${code}\nreturn ${names.replace(/^\w+$/, "{ cat, solid, picture, movie }")};\n})();`;
+    return `const ${names} = (() => {\n${code}\nreturn ${names.replace(/^\w+$/, "{ mona, solid, picture, movie }")};\n})();`;
   };
   const parts = await Promise.all(["engine.js", "pool.js", "worker.js"].map((name) => read(name, "utf8")));
   const worker = `const spawn = () => new Worker(URL.createObjectURL(new Blob([${JSON.stringify(strip(parts.join("\n")))}], { type: "text/javascript" })));`;

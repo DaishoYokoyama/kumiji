@@ -76,7 +76,7 @@ async function start() {
   pool = await AaPool.create({ wasm, sheet, spawn });
   $("meter").replaceChildren(...STEPS.map(meterRow));
   bind();
-  await open(() => scenes.cat(), "動く線画", "cat");
+  await open(() => scenes.mona(), "動く線画", "mona");
   requestAnimationFrame(tick);
 }
 

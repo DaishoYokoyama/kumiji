@@ -1,6 +1,6 @@
 // デモのサンプル。どれも { aspect, live, draw(context, width, height, 秒) } の形。
 
-export function cat() {
+export function mona() {
   return {
     aspect: 1,
     live: true,
@@ -9,66 +9,38 @@ export function cat() {
       context.fillStyle = "#fff";
       context.fillRect(0, 0, width, height);
       context.scale(width / 900, height / 900);
-      context.strokeStyle = context.fillStyle = "#000";
+      context.strokeStyle = "#000";
       context.lineJoin = context.lineCap = "round";
       const sway = Math.sin(time * 1.6);
-      const wave = Math.sin(time * 1.6 - 0.9);
-      const blink = time % 3.4 > 3.2 ? 0.12 : 1;
-      const twitch = time % 5 > 4.6 ? Math.sin(time * 40) * 10 : 0;
+      const wave = Math.sin(time * 6.4);
+      const laugh = Math.max(0, Math.sin(time * 5));
 
-      const curve = (points, lineWidth = 7, closed = false) => {
-        const at = (i) =>
-          closed
-            ? points[(i + points.length) % points.length]
-            : points[Math.min(Math.max(i, 0), points.length - 1)];
+      const stroke = (path, lineWidth = 8) => {
         context.lineWidth = lineWidth;
-        context.beginPath();
-        context.moveTo(...points[0]);
-        for (let i = 0; i < points.length - (closed ? 0 : 1); i++) {
-          const [before, from, to, after] = [at(i - 1), at(i), at(i + 1), at(i + 2)];
-          context.bezierCurveTo(
-            from[0] + (to[0] - before[0]) / 6, from[1] + (to[1] - before[1]) / 6,
-            to[0] - (after[0] - from[0]) / 6, to[1] - (after[1] - from[1]) / 6,
-            ...to,
-          );
-        }
-        context.stroke();
-      };
-      const oval = (x, y, rx, ry, fill) => {
-        context.lineWidth = 7;
-        context.beginPath();
-        context.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
-        fill ? context.fill() : context.stroke();
+        context.stroke(new Path2D(path));
       };
 
-      curve([[375, 660], [370, 720], [280, 760], [220, 910]]);
-      curve([[525, 660], [530, 720], [620, 760], [680, 910]]);
-      curve([[370, 720], [450, 775], [530, 720]]);
-      curve([[450, 775], [450, 910]], 5);
-      curve([[410, 745], [395, 812], [450, 790], [505, 812], [490, 745]]);
+      // 腕と体のつなぎ目は、あとから塗る体の白で隠す。
+      context.translate(570, 610);
+      context.rotate(0.12 + wave * 0.14);
+      stroke("M-10 -30C60 -50 115 -100 145 -170C165 -220 230 -195 212 -140C185 -55 110 20 10 55");
+      context.rotate(-0.12 - wave * 0.14);
+      context.translate(-570, -610);
 
-      context.translate(450, 660);
-      context.rotate(sway * 0.09);
-      context.translate(-450, -660);
-      curve([[250, 540], [215 + wave * 22, 640], [225 + wave * 45, 750]]);
-      curve([[650, 540], [685 + wave * 22, 640], [675 + wave * 45, 750]]);
-      curve([[270, 330], [255 + twitch, 150], [300 + twitch, 120], [370, 230]]);
-      curve([[630, 330], [645, 150], [600, 120], [530, 230]]);
-      curve([[370, 230], [450, 212], [530, 230]]);
-      curve([[285, 195], [302 + twitch, 168], [335, 225]], 5);
-      curve([[615, 195], [598, 168], [565, 225]], 5);
-      curve([[270, 330], [235, 430], [250, 540], [330, 630], [450, 665], [570, 630], [650, 540], [665, 430], [630, 330]]);
-      curve([[262, 400], [330, 320], [400, 390], [440, 310], [500, 390], [560, 320], [638, 400]]);
-      for (const x of [360, 540]) {
-        oval(x, 475, 34, 48 * blink);
-        if (blink === 1) oval(x + 8 + sway * 9, 460, 12, 18, true);
-      }
-      const mouth = 8 + Math.max(0, Math.sin(time * 5)) * 16;
-      curve([[405, 570], [430, 584 + mouth], [450, 570], [470, 584 + mouth], [495, 570]]);
-      for (const side of [-1, 1]) {
-        curve([[450 + side * 165, 556], [450 + side * 132, 548]], 5);
-        curve([[450 + side * 160, 578], [450 + side * 128, 570]], 5);
-      }
+      context.fill(new Path2D("M330 520C270 600 255 700 270 800L630 800C645 700 630 600 570 520Z"));
+      stroke("M330 520C270 600 255 700 270 800C240 870 290 885 350 885C430 885 450 860 450 800C450 860 470 885 550 885C610 885 660 870 630 800C640 740 637 700 625 655");
+      stroke("M450 720L450 800");
+      stroke("M345 610C320 660 330 720 375 730C410 734 420 700 400 670");
+
+      context.translate(450, 530);
+      context.rotate(sway * 0.07);
+      context.translate(-450, -530);
+      const head = new Path2D("M450 540C240 540 190 430 200 330C205 265 240 215 262 190L320 60L400 170L500 170L580 60L638 190C660 215 695 265 700 330C710 430 660 540 450 540Z");
+      context.fill(head);
+      stroke(head);
+      stroke("M385 290L320 325", 12);
+      stroke("M515 290L580 325", 12);
+      stroke(`M385 375L515 375L450 ${450 + laugh * 45}Z`);
     },
   };
 }
