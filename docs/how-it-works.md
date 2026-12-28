@@ -24,8 +24,8 @@ Median time to choose the characters, in milliseconds, on an Apple M5 with Node.
 | Picture | 24 rows, shade | 24 rows, line | 24 rows, tone | 40 rows, shade | 40 rows, line | 40 rows, tone |
 |---|---:|---:|---:|---:|---:|---:|
 | Line art (square) | 0.6 | 0.7 | 0.7 | 1.5 | 1.5 | 1.6 |
-| Crow painting (square) | 0.5 | 1.0 | 1.2 | 1.4 | 2.9 | 3.7 |
-| Great Wave (3:2) | 1.4 | 1.9 | 2.4 | 3.5 | 4.7 | 6.5 |
+| Crow painting (3:4) | 0.7 | 0.9 | 1.1 | 1.8 | 2.5 | 3.1 |
+| Great Wave (3:2) | 1.4 | 1.8 | 2.4 | 3.5 | 4.7 | 6.5 |
 
 To measure it yourself, build with `node tools/build.mjs`, then run the commands below. The first one needs [@napi-rs/canvas](https://www.npmjs.com/package/@napi-rs/canvas).
 
