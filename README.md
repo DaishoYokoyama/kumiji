@@ -1,30 +1,54 @@
 <p align="center">
-  <a href="https://daishoyokoyama.github.io/kumiji/"><img src="docs/hero.gif" width="100%" alt="文字だけで描いた富士山と太陽。手前で海が波打つ"></a>
+  <a href="https://daishoyokoyama.github.io/kumiji/"><img src="docs/hero.gif" width="100%" alt="Mount Fuji and the sun drawn entirely in text, with waves rolling in front"></a>
 </p>
 
 <h1 align="center">kumiji</h1>
 
-<p align="center">絵を、文字で組む。</p>
+<p align="center">Pictures, set in type.</p>
 
 <p align="center">
-  <a href="https://daishoyokoyama.github.io/kumiji/">デモ</a>　／　<a href="docs/usage.md">使い方</a>　／　<a href="docs/how-it-works.md">仕組み</a>
+  <a href="https://daishoyokoyama.github.io/kumiji/">Demo</a> · <a href="docs/usage.md">Docs</a> · <a href="docs/how-it-works.md">How it works</a>
 </p>
 
 <br>
 
+## Introduction
+
+Images, video, a live canvas. Japanese ASCII art, every frame.
+
+kumiji matches the shapes of characters, not just their brightness, and optimizes each line as a whole, mixing characters of different widths. Written in Rust. Runs in the browser as WebAssembly.
+
 <p align="center">
-  <img src="docs/astronaut-gray.jpg" width="49%" alt="宇宙飛行士の写真">
-  <img src="docs/astronaut.png" width="49%" alt="同じ写真を60行のAAに変換したもの">
+  <img src="docs/astronaut-gray.jpg" width="49%" alt="Photo of an astronaut">
+  <img src="docs/astronaut.png" width="49%" alt="The same photo as 60 rows of ASCII art">
 </p>
 
-画像も、動画も、動くcanvasも。日本のアスキーアートに、毎フレーム。
+## Usage
+
+Command line, with Rust 1.88 or later:
 
 ```sh
 cargo run --release -p kumiji-cli -- web/astronaut.jpg --rows 60
 ```
 
-Rust 1.88以上。ブラウザではWebAssemblyで動く。
+Browser:
 
----
+```js
+const engine = AaEngine.create(instance, sheet);
+engine.input(width, height).set(pixels);
+const lines = engine.lines(engine.convert());
+```
 
-[MIT](LICENSE-MIT) または [Apache-2.0](LICENSE-APACHE)。フォントは [IPAフォントライセンス](fonts/README.md)、写真はNASA。
+Rust:
+
+```rust
+let mut engine = Engine::new(sheet);
+engine.convert(&luma, width, &Options::default());
+println!("{}", engine.text());
+```
+
+Setup and options are in the [docs](docs/usage.md).
+
+## License
+
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). The font is under the [IPA Font License](fonts/README.md). Photo by NASA.

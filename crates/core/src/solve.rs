@@ -8,57 +8,61 @@ use crate::number::{
 use crate::{Placed, Sheet};
 
 const PER_GLYPH: f32 = 1e-3;
-/// 絵の二乗和のうち、これから先の文字で点数に変えられる割合の見込み。
+/// Expected share of the picture's sum of squares that later characters can turn into score.
 const GAIN: f32 = 0.8;
 const MARGIN: f32 = 0.1;
-/// これより文字の組が少ないと、位置を飛ばしたときに点数が大きく下がる。
+/// With fewer glyph blocks than this, skipping positions lowers the score a lot.
 const FEWEST_BLOCKS: usize = 16;
-/// `tests/engine.rs` と `examples/optimality.rs` にも同じ値がある。
+/// `tests/engine.rs` and `examples/optimality.rs` have the same value too.
 const PER_MARK: f32 = 0.4;
-/// 変わっていないとみなす違い。絵の値そのものと、絵の値の最大に対する割合の、小さいほう。
+/// Differences up to this count as unchanged: `UNMOVED` as a picture value, or `UNMOVED_SHARE` of
+/// the largest picture value, whichever is smaller.
 const UNMOVED: f32 = 0.05;
 const UNMOVED_SHARE: f32 = 0.15;
-/// このフレーム数に1回は、どんなに小さい違いも写す。無視した違いを残し続けないため。
+/// Once every this many frames, even the smallest difference is picked up, so that ignored
+/// differences do not linger.
 const REFRESH: usize = 32;
 const AHEAD: usize = 16;
 
 pub struct Solver {
     basis: Basis,
     grain: usize,
-    /// 半角スペースの番号。掲示板は行頭と連続の半角スペースを消すので、別に扱う。
+    /// Index of the half-width space. Message boards strip leading and repeated half-width spaces,
+    /// so it is handled separately.
     lone_space: Option<usize>,
-    /// 文字ごとの、組の番号と組の中の番号。空白は None。
+    /// Block number and index within the block for each glyph. None for blanks.
     seats: Vec<Option<(u16, u8)>>,
     rows: Vec<Traced>,
-    /// 列の整数の1が表す大きさ。
+    /// The magnitude that an integer 1 in a column stands for.
     unit: f32,
     brightest: f32,
     frame: usize,
     paths: Paths,
     products: [Products; 2],
-    /// 送り幅の種類ごとの、送り幅と、白い所での点数。
+    /// For each advance width class, the advance width and the score on white.
     advances: Vec<usize>,
     blank_scores: Vec<f32>,
     mark_cost: f32,
     margin: f32,
 }
 
-/// 動的計画法の表。どれも、行の左端からの位置で引く。
+/// Dynamic programming tables, all indexed by position from the left edge of the row.
 #[derive(Default)]
 struct Paths {
-    /// 直前が半角スペースでないときと、半角スペースのときの最高点。
+    /// Best scores when the preceding character is not a half-width space, and when it is.
     best: [Vec<f32>; 2],
     from: [Vec<Step>; 2],
-    /// そこまでの絵から取れたはずの点。
+    /// Score that the picture up to here should have yielded.
     cost: Vec<f32>,
-    /// 最高点から `cost` を引いたもの。
+    /// The best score minus `cost`.
     worth: Vec<f32>,
 }
 
-/// ある位置までの最高点を出した、最後の1文字。
+/// The last character of the best-scoring sequence up to a position.
 #[derive(Clone, Copy, Default)]
 struct Step {
-    /// 文字の番号か、送り幅の種類の番号。種類のときは、いちばん合う文字をあとで選ぶ。
+    /// A glyph index or an advance width class index. For a class, the best matching glyph is
+    /// chosen later.
     which: u16,
     is_glyph: bool,
     state: u8,
@@ -77,18 +81,18 @@ impl Step {
 #[derive(Default)]
 struct Traced {
     columns: Vec<Column>,
-    /// その列より左の、絵の二乗和。
+    /// Sum of squares of the picture left of each column.
     seen: Vec<f32>,
-    /// その列より左にある、空でない列の数。
+    /// Number of non-empty columns left of each column.
     filled: Vec<u32>,
-    /// その列より左にある、1つ左と違う列の数。
+    /// Number of columns, up to and including each column, that differ from the one before.
     turns: Vec<u32>,
-    /// `[位置 * 送り幅の種類 + 種類]`。種類ごとの、いちばん合う文字の点数。
+    /// `[position * class count + class]`. Score of the best matching glyph in each class.
     scores: Vec<f32>,
     ready: Vec<bool>,
 }
 
-/// ある列から先の絵と、全部の文字との内積。
+/// Dot products of all glyphs with the picture from a column onward.
 #[derive(Default)]
 struct Products {
     column: usize,
@@ -130,7 +134,7 @@ impl Solver {
         &self.basis
     }
 
-    /// 1枚の変換を始める。`brightest` は、絵の値がとりうる最大。
+    /// Starts converting one picture. `brightest` is the largest value the picture can take.
     pub fn begin(&mut self, rows: usize, brightest: f32, whitespace: f32) {
         self.frame = self.frame.wrapping_add(1);
         let mark_cost = PER_MARK * whitespace;
@@ -147,9 +151,9 @@ impl Solver {
         }
     }
 
-    /// `strip` を `row` 行目の絵として覚える。前と変わっていれば true を返す。
+    /// Stores `strip` as the picture of row `row`. Returns true if it has changed.
     ///
-    /// `settle` が true なら、わずかな違いは無視する。
+    /// If `settle` is true, slight differences are ignored.
     pub fn trace(&mut self, row: usize, strip: &[f32], dots: usize, settle: bool) -> bool {
         let Self { basis, rows, unit, brightest, frame, grain, .. } = self;
         let traced = &mut rows[row];
@@ -177,7 +181,8 @@ impl Solver {
         for (start, olds) in (0..dots).step_by(LANES).zip(traced.columns.chunks_mut(LANES)) {
             let news = basis.columns(strip, dots, start, per_unit);
             for ((x, new), old) in (start..dots).zip(&news).zip(olds) {
-                // 白に戻った列は必ず写す。わずかな残りでも、文字が加点で居座る。
+                // Always pick up a column that went back to white. With even a slight remainder
+                // left, the bonus would keep the character there.
                 let cleared = !apart(new, &blank, 0.0) && apart(old, &blank, 0.0);
                 if cleared || apart(new, old, limit) {
                     *old = *new;
@@ -211,9 +216,9 @@ impl Solver {
         changed
     }
 
-    /// 覚えた `row` 行目を写す文字の並びを `out` の末尾に足す。
+    /// Appends to `out` the characters that reproduce the stored row `row`.
     ///
-    /// `previous` と同じ位置に同じ文字を置くと `stability` だけ加点する。
+    /// Placing the same character at the same position as in `previous` earns a `stability` bonus.
     pub fn solve_row(
         &mut self,
         sheet: &Sheet,
@@ -411,7 +416,8 @@ impl Solver {
         &self.products[column % 2].sums
     }
 
-    /// `column` から先の絵と全部の文字との内積を、`products[column % 2]` に入れる。
+    /// Puts the dot products of all glyphs with the picture from `column` onward into
+    /// `products[column % 2]`.
     fn multiply(&mut self, columns: &[Column], column: usize) {
         let products = &mut self.products[column % 2];
         if products.column == column {
@@ -432,7 +438,8 @@ impl Solver {
         2.0 * area * self.unit * (1 << SHIFT) as f32 / WEIGHT_ONE / self.basis.scale
     }
 
-    /// `x` から置くときの、`block` 番目の組の点数を順に返す。空白以外の文字の減点は入れない。
+    /// Returns the scores of `blocks` in order, for placement at `x`. The penalty for non-blank
+    /// characters is not included.
     fn block_scores<'a>(
         &'a self,
         columns: &[Column],
@@ -484,7 +491,7 @@ impl Solver {
     }
 }
 
-/// `ahead` の長さは [`AHEAD`] の倍数。
+/// The length of `ahead` must be a multiple of [`AHEAD`].
 fn beaten(ahead: &[f32], reached: f32) -> bool {
     ahead
         .as_chunks::<AHEAD>()
@@ -496,12 +503,12 @@ fn beaten(ahead: &[f32], reached: f32) -> bool {
 const SHIFT: u32 = 15;
 
 impl Basis {
-    /// 1つの文字が覆う列の数の最大。
+    /// The maximum number of columns one glyph covers.
     fn reach(&self) -> usize {
         self.pictures[0].len() / (DOWN / 2)
     }
 
-    /// 幅 `width` の絵の、`start` から先の [`LANES`] 列。絵の外は0。
+    /// [`LANES`] columns from `start` of a picture `width` wide. Outside the picture is 0.
     fn columns(&self, strip: &[f32], width: usize, start: usize, scale: f32) -> [Column; LANES] {
         let mut rows = [[0.0f32; LANES]; DOWN];
         let lines = strip.chunks_exact(width).map(|line| &line[start..]);

@@ -1,10 +1,11 @@
 use kumiji::{Art, Engine, Glyph, Options, Placed, Sheet, SheetError, Style, luma_from_rgba};
 
 const HEIGHT: usize = 8;
-/// `solve.rs` の同じ名前の値。
+/// The value of the same name in `solve.rs`.
 const PER_MARK: f32 = 0.4;
 
-/// 縦棒、横棒、斜め、塗りつぶしなど、幅の違う図形を文字に見立てた小さな見本。
+/// A small sheet that treats shapes of different widths as characters: vertical and horizontal
+/// bars, diagonals, a solid block, and so on.
 fn sheet(with_wide_space: bool) -> Sheet {
     type Shape = (char, usize, fn(usize, usize) -> bool);
     let shapes: [Shape; 8] = [
@@ -46,7 +47,7 @@ fn noise(length: usize, mut seed: u32) -> Vec<u8> {
         .collect()
 }
 
-/// 文字を1つ置いたときの点数を、画素をそのまま足して求める。
+/// Computes the score of placing one character by adding up the pixels directly.
 fn gain(sheet: &Sheet, glyph: usize, strip: &[f32], width: usize, x: usize) -> f32 {
     let advance = sheet.glyphs()[glyph].advance as usize;
     let shape = blurred(sheet.coverage(glyph), advance);
@@ -81,7 +82,8 @@ fn blurred(coverage: &[u8], advance: usize) -> Vec<f32> {
         .collect()
 }
 
-/// 半角スペースしかない見本なら決まりがないので、すべての並びの中の最高点と比べられる。
+/// A sheet with only the half-width space has no spacing rule, so the result can be compared with
+/// the best score among all sequences.
 #[test]
 fn finds_nearly_the_best_row_among_all_strings() {
     let width = 90;
@@ -106,8 +108,8 @@ fn finds_nearly_the_best_row_among_all_strings() {
             }
         }
         let highest = best.iter().copied().fold(0.0, f32::max);
-        assert!(highest > 1.0, "見本の絵に何も描かれていない");
-        assert!(reached <= highest + 0.01, "seed {seed}: 総当たりより高い {reached} > {highest}");
+        assert!(highest > 1.0, "nothing is drawn in the test picture");
+        assert!(reached <= highest + 0.01, "seed {seed}: above the best {reached} > {highest}");
         assert!(reached >= highest * 0.97, "seed {seed}: {reached} / {highest}");
     }
 }
@@ -148,7 +150,7 @@ fn never_leads_with_or_repeats_half_spaces() {
             spaces += line.matches(' ').count();
         }
     }
-    assert!(spaces > 0, "半角スペースが一度も使われず、決まりを確かめられていない");
+    assert!(spaces > 0, "no half-width space was used, so the rule was not checked");
 }
 
 #[test]
@@ -192,10 +194,11 @@ fn stability_keeps_glyphs_under_noise_but_follows_a_new_picture() {
     let mut fresh = Engine::new(sheet(true));
     fresh.convert(&picture(11), width, &options);
     assert_ne!(moved, first);
-    // 加点のために絵から離れても、損は「残した文字の数 × 加点」を超えない。
+    // The bonus may move the result away from the picture, but the loss is at most the number of
+    // kept characters times the bonus.
     let kept = moved.iter().filter(|placed| first.contains(placed)).count();
     let loss = total(&fresh, fresh.art(), width) - total(&fresh, engine.art(), width);
-    assert!(loss <= kept as f32 * options.stability + 0.5, "{loss} / {kept}文字");
+    assert!(loss <= kept as f32 * options.stability + 0.5, "{loss} / {kept} characters");
 }
 
 fn total(engine: &Engine, art: &Art, width: usize) -> f32 {
@@ -274,13 +277,13 @@ fn line_style_traces_edges_and_tone_style_keeps_shade() {
     let picture = band_and_line(width, 3);
     let mut engine = Engine::new(sheet(true));
     engine.convert(&picture, width, &line());
-    assert!(ink_in_columns(&engine, width, 57..64) > 10.0, "細い線が残っていない");
-    assert!(ink_in_columns(&engine, width, 14..24) > 10.0, "帯の境目が線になっていない");
-    assert!(ink_in_columns(&engine, width, 2..10) < 0.1, "帯の内側に線がある");
+    assert!(ink_in_columns(&engine, width, 57..64) > 10.0, "the thin line was not kept");
+    assert!(ink_in_columns(&engine, width, 14..24) > 10.0, "the band edge did not become a line");
+    assert!(ink_in_columns(&engine, width, 2..10) < 0.1, "there is a line inside the band");
 
     engine.convert(&picture, width, &Options { style: Style::Tone, ..line() });
-    assert!(ink_in_columns(&engine, width, 2..10) > 10.0, "帯の濃さが残っていない");
-    assert!(ink_in_columns(&engine, width, 30..50) < 0.1, "白い所が汚れている");
+    assert!(ink_in_columns(&engine, width, 2..10) > 10.0, "the darkness of the band was not kept");
+    assert!(ink_in_columns(&engine, width, 30..50) < 0.1, "there is ink in the white area");
 }
 
 #[test]
@@ -318,15 +321,15 @@ fn tone_settings_change_what_they_name() {
     let [dark, pale, line] = ink(standard);
 
     let [darker, paler, _] = ink(Options { brightness: 1.0, ..standard });
-    assert!(paler < pale * 0.7 && darker <= dark, "明るくしても薄くならない");
+    assert!(paler < pale * 0.7 && darker <= dark, "raising brightness does not lighten the tones");
     let [_, deeper, _] = ink(Options { brightness: -1.0, ..standard });
-    assert!(deeper > pale * 1.2, "暗くしても濃くならない");
+    assert!(deeper > pale * 1.2, "lowering brightness does not darken the tones");
 
     let [darker, paler, _] = ink(Options { contrast: 2.0, ..standard });
-    assert!(darker / paler > dark / pale * 1.3, "明暗の差が広がらない");
+    assert!(darker / paler > dark / pale * 1.3, "contrast does not widen the difference");
 
     let [same_dark, _, no_line] = ink(Options { outline: 0.0, ..standard });
-    assert!(no_line < line * 0.9 && same_dark == dark, "{no_line} / {line}、{same_dark} / {dark}");
+    assert!(no_line < line * 0.9 && same_dark == dark, "{no_line} / {line}, {same_dark} / {dark}");
 
     let halved = ink(Options { ink: 0.5, ..standard });
     for (half, full) in halved.into_iter().zip([dark, pale, line]) {
@@ -439,7 +442,7 @@ fn a_picture_of_another_width_starts_over() {
     assert_eq!(fresh.convert(&band_and_line(60, 2), 60, &options).placed(), after);
 }
 
-/// `(左, 上, 長さ, 濃さ)` の縦線を、白い紙に2画素の幅で引く。
+/// Draws 2-pixel-wide vertical lines, given as `(left, top, length, darkness)`, on white paper.
 fn upright_lines(width: usize, height: usize, lines: &[(usize, usize, usize, u8)]) -> Vec<u8> {
     let mut picture = vec![255; width * height];
     for &(left, top, length, ink) in lines {
@@ -468,7 +471,7 @@ fn crowded_lines_go_unless_they_are_long_or_clear() {
     let [long, open, clear, crowd] = kept(2.5);
     assert!(long.min(open).min(clear) > 0.3 && crowd < 0.03, "{long} {open} {clear} {crowd}");
     let [.., crowd] = kept(0.0);
-    assert!(crowd > 0.3, "0でも短い線が落ちる: {crowd}");
+    assert!(crowd > 0.3, "short lines are dropped even at 0: {crowd}");
     let [long, open, ..] = kept(7.5);
     assert!(long > 0.15 && open < 0.03, "{long} {open}");
 }
@@ -594,10 +597,11 @@ fn shade_fills_the_dark_side_and_clears_the_light_side() {
     assert!(brighter < standard * 0.5, "{brighter} / {standard}");
     let [_, all_dark] = ink(&with_black, Options { brightness: -1.0, ..options });
     let [_, soft] = ink(&with_black, Options { brightness: -1.0, contrast: 0.2, ..options });
-    assert!(soft != all_dark, "明暗の差が効いていない");
+    assert!(soft != all_dark, "contrast has no effect");
 }
 
-/// 同じ図形を縦横 `grain` 倍にした見本。絵の1点が `grain` ピクセルにあたる。
+/// The same shapes, `grain` times as large both ways. One dot of the picture covers `grain`
+/// pixels.
 fn tall_sheet(with_wide_space: bool, grain: usize) -> Sheet {
     let small = sheet(with_wide_space);
     let mut glyphs = Vec::new();

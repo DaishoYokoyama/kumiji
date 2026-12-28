@@ -4,7 +4,8 @@ use crate::lines::Lines;
 use crate::{Options, Style};
 
 const LINE_INK: f32 = 0.85;
-/// 画の少ない文字だけのとき、文字の濃さに合わせて塗ると、どの文字も点数が0を下回る。
+/// If there are only characters with few strokes, filling to match their darkness puts every
+/// character's score below 0.
 const LEAST_SOLID: f32 = 0.4;
 
 #[derive(Default)]
@@ -26,8 +27,8 @@ impl Target {
         self.map.clear();
     }
 
-    /// `settle` は、同じ大きさの前のフレームに続けて変換するとき true にする。
-    /// 写す絵の値がとりうる最大を返す。
+    /// Set `settle` to true when converting right after a previous frame of the same size.
+    /// Returns the largest value the target can take.
     pub fn prepare(
         &mut self,
         luma: &[u8],
@@ -122,7 +123,7 @@ impl Target {
 }
 
 struct Surround {
-    /// 升目の段ごとに、横方向だけ点の細かさに広げたもの。
+    /// One line per row of cells, expanded to dot resolution horizontally only.
     bands: Vec<f32>,
     width: usize,
 }

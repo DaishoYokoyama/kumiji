@@ -1,4 +1,4 @@
-"""線画の見本を描く（自作の絵なので権利の問題がない）。使い方: python3 tools/lineart.py 出力.png"""
+"""Draws a line-art sample. It is our own drawing, so it is free of rights issues. Usage: python3 tools/lineart.py out.png"""
 import sys
 from PIL import Image, ImageDraw
 import math

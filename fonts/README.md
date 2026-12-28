@@ -1,7 +1,7 @@
 # AA Lattice Gothic
 
-[IPA Pゴシック](https://moji.or.jp/ipafont/)（Ver.003.03）から、AAに使う文字だけを抜き出した派生フォントです。16pxで表示したときに送り幅がちょうど整数になるよう、幅を揃えています。
+A font derived from [IPA PGothic](https://moji.or.jp/ipafont/) (Ver.003.03). It contains only the characters used for ASCII art, with their advance widths adjusted to whole pixels at 16px.
 
-- **ライセンス:** [IPAフォントライセンスv1.0](IPA_Font_License_Agreement_v1.0.txt)。プログラム本体のライセンスとは別です。
-- **元のフォントに戻す方法:** 上の配布元からIPA Pゴシックを入手し、`aa-lattice-gothic.ttf` という名前でこのフォルダに置きます。それを `fonttools` でwoff2に変換したものを `aa-lattice-gothic.woff2` として置き、ビルドし直してください。送り幅が整数でなくなるので、文字の並びは少しずれます。
-- **再生成する方法:** `python3 fonts/build.py ipagp.ttf fonts` （`fonttools` と `brotli` が要ります）。使う文字は `charset.txt` で変えられます。
+- **License:** [IPA Font License v1.0](IPA_Font_License_Agreement_v1.0.txt). This is separate from the license of the program.
+- **Going back to the original font:** Get IPA PGothic from the link above and place it in this folder as `aa-lattice-gothic.ttf`. Convert it to woff2 with `fonttools`, save that as `aa-lattice-gothic.woff2`, and rebuild. Its advance widths are not whole pixels, so the characters will be slightly out of place.
+- **Regenerating the font:** Run `python3 fonts/build.py ipagp.ttf fonts` (requires `fonttools` and `brotli`). Edit `charset.txt` to change which characters are included.

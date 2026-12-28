@@ -1,56 +1,56 @@
-# 仕組み
+# How it works
 
-| 明るさだけで選ぶ | kumiji |
+| Brightness only | kumiji |
 |---|---|
-| <img src="astronaut-ramp.png" width="400" alt="マスごとの明るさだけで文字を選んだAA"> | <img src="astronaut.png" width="400" alt="kumijiで変換したAA"> |
+| <img src="astronaut-ramp.png" width="400" alt="ASCII art that picks each character by the brightness of its cell"> | <img src="astronaut.png" width="400" alt="ASCII art made with kumiji"> |
 
-よくある変換は、絵をマスに切り、マスごとに文字を選びます。kumijiは文字の形を見て、幅の違う文字の並びを1行まるごと最適化します。`／` や `i` や `｀` の幅の違いで、線の位置が合います。
+Most converters cut the picture into a grid and pick one character per cell. kumiji looks at the shapes of the characters and optimizes each row as a whole, mixing characters of different widths. The varying widths of characters like `／`, `i` and `｀` let it put lines where they belong.
 
-## 変換の流れ
+## Steps
 
-1. **写す絵を作る。** 描き方に合わせて、影、線、濃淡のどれかを取り出します。
-2. **文字の形を24個の数にする。** 主成分分析と同じ考え方で、全文字の形を24枚の基底画像の重み付き和にします。絵と文字の比較が、24個の数の内積で済みます。この分解は、エンジンを作るときに一度だけします。
-3. **1行を解く。** 文字を置いて絵との差がどれだけ減るかを点数にし、合計が最大の並びを動的計画法で選びます。位置は1ピクセル刻みです。
-4. **ちらつきを抑える。** `stability` を指定すると、前のフレームと同じ位置の同じ文字に加点し、3と一緒に解きます。
+1. **Prepare the target.** Extract shade, lines or tone from the picture, depending on the style.
+2. **Reduce each glyph to 24 numbers.** In the manner of principal component analysis, every glyph becomes a weighted sum of 24 basis images, so comparing a glyph with the picture is a dot product of 24 numbers. This is done once, when the engine is created.
+3. **Solve each row.** The score of a character is how much it reduces the difference from the picture. Dynamic programming finds the sequence with the highest total. Characters can start at any pixel.
+4. **Reduce flicker.** With `stability`, a character that stays where it was in the previous frame gets a bonus, solved together with step 3.
 
-速くするために、絵は文字の半分の細かさで扱い、見込みのない位置は飛ばし、変わらない所は前のフレームの結果を使います。24個の数への分解と、位置を飛ばすことは近似です。同じ細かさの絵を近似なしで総当たりした最高点に対して、94〜99%に届きます（24行の線画と写真。`crates/cli/examples/optimality.rs` で測定）。
+For speed, kumiji works at half the resolution of the font, skips unpromising positions, and reuses the previous frame where nothing changed. The 24-number reduction and the skipping are approximations. Compared with an exhaustive search at the same resolution without them, kumiji reaches 94 to 99% of the best score (line art and photos at 24 rows, measured with `crates/cli/examples/optimality.rs`).
 
-3は前の位置の答えを使って次の位置を解くので、GPUではなくCPUのSIMDを使います。行どうしは独立で、スレッドで分担できます。
+In step 3, each position depends on the answers before it, so kumiji uses CPU SIMD instead of the GPU. Rows are independent and can be split across threads.
 
-## 速さ
+## Speed
 
-文字を選ぶ時間の中央値（ミリ秒）です。2.3GHzのXeon、Node.js 22、1スレッドで、絵全体を横に流して測りました。背景が動かない絵では、前のフレームの結果を使えるので、もっと短くなります。
+Median time to choose the characters, in milliseconds, on a 2.3GHz Xeon with Node.js 22 and one thread. The whole picture scrolls sideways during the measurement. Pictures with a still background are faster, because the previous frame can be reused.
 
-| 絵 | 24行 影 | 24行 線 | 24行 濃淡 | 40行 影 | 40行 線 | 40行 濃淡 |
+| Picture | 24 rows, shade | 24 rows, line | 24 rows, tone | 40 rows, shade | 40 rows, line | 40 rows, tone |
 |---|---:|---:|---:|---:|---:|---:|
-| 線画（正方形） | 2 | 2 | 2 | 4 | 4 | 5 |
-| 人物写真（正方形） | 2 | 3 | 4 | 6 | 8 | 11 |
-| 3:2の写真 | 4 | 5 | 6 | 10 | 15 | 18 |
+| Line art (square) | 2 | 2 | 2 | 4 | 4 | 5 |
+| Portrait photo (square) | 2 | 3 | 4 | 6 | 8 | 11 |
+| 3:2 photo | 4 | 5 | 6 | 10 | 15 | 18 |
 
-測り直すには、`node tools/build.mjs` でビルドしてから次を実行します。1つめには [@napi-rs/canvas](https://www.npmjs.com/package/@napi-rs/canvas) が要ります。
+To measure it yourself, build with `node tools/build.mjs`, then run the commands below. The first one needs [@napi-rs/canvas](https://www.npmjs.com/package/@napi-rs/canvas).
 
 ```sh
-node tools/bench-wasm.mjs web/kumiji.wasm <@napi-rs/canvas の場所> 40 web/astronaut.jpg
+node tools/bench-wasm.mjs web/kumiji.wasm <path to @napi-rs/canvas> 40 web/astronaut.jpg
 cargo run --release -p kumiji-cli --example measure -- 40 web/astronaut.jpg
 ```
 
-## ほかのライブラリとの違い
+## Compared with other libraries
 
-| | 文字の形を見る | 幅の違う文字を並べる | 動いているcanvasを毎フレーム変換 |
+| | Matches character shapes | Mixes character widths | Converts a live canvas every frame |
 |---|---|---|---|
-| Three.js の AsciiEffect | × | × | ○ |
-| [chafa-wasm](https://github.com/hectorm/chafa-wasm) | ○ | × | △（ascii-fxの計測で毎秒21フレーム） |
+| Three.js AsciiEffect | × | × | ○ |
+| [chafa-wasm](https://github.com/hectorm/chafa-wasm) | ○ | × | △ (21 frames per second, as measured by ascii-fx) |
 | [ascii-fx](https://github.com/Amir-Abushanab/ascii-fx) | ○ | × | ○ |
-| [libaaa](https://github.com/Ecspoo/libaaa) | ○ | ○ | △（動画はコマンドだけ） |
+| [libaaa](https://github.com/Ecspoo/libaaa) | ○ | ○ | △ (video on the command line only) |
 | kumiji | ○ | ○ | ○ |
 
-2026年12月26日に、各リポジトリのコードかREADMEで確かめました。等幅で足りるなら、GPUで動き、色も付くascii-fxが向いています。色や、PythonとCからの利用が要るなら、libaaaが向いています。
+○ yes, △ partly, × no. Checked against each repository's code or README on December 26, 2026. If monospaced output is enough, ascii-fx is a good choice: it runs on the GPU and supports color. If you need color, or want to use it from Python or C, try libaaa.
 
-## 元にした研究
+## Research
 
-- Xuほか「Structure-based ASCII Art」（2010）
-- Xuほか「Texture-Aware ASCII Art Synthesis with Proportional Fonts」（2015）
-- Chung・Kwon「Fast Text Placement Scheme for ASCII Art Synthesis」（2022）
-- Alex Harri「ASCII characters are not pixels」（2026）
+- Xu et al., "Structure-based ASCII Art" (2010)
+- Xu et al., "Texture-Aware ASCII Art Synthesis with Proportional Fonts" (2015)
+- Chung and Kwon, "Fast Text Placement Scheme for ASCII Art Synthesis" (2022)
+- Alex Harri, "ASCII characters are not pixels" (2026)
 
-2010年の論文には米国特許 US8457348 があります。対象は、マスに切った絵を対数極座標のヒストグラムで文字と比べる方法です。kumijiは対数極座標のヒストグラムを使っていません。特許は維持費の未納により、2025年6月4日に失効しています（[米国特許商標庁の公報 2025年第30週](https://www.uspto.gov/web/offices/com/sol/og/2025/week30/TOC.htm#ref3)）。
+The 2010 paper has a US patent, US8457348. It covers comparing the cells of a picture with characters using log-polar histograms. kumiji does not use log-polar histograms. The patent expired on June 4, 2025 because its maintenance fee was not paid ([USPTO Official Gazette, week 30 of 2025](https://www.uspto.gov/web/offices/com/sol/og/2025/week30/TOC.htm#ref3)).

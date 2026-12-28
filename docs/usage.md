@@ -1,55 +1,55 @@
-# 使い方
+# Usage
 
-ビルドにはRust 1.88以上が要ります。
+Building requires Rust 1.88 or later.
 
-## コマンド
+## Command line
 
 ```sh
-cargo run --release -p kumiji-cli -- web/astronaut.jpg --rows 60 --png 出力.png
+cargo run --release -p kumiji-cli -- web/astronaut.jpg --rows 60 --png out.png
 ```
 
-`--style` で描き方を選びます。
+Pick a style with `--style`.
 
-| 描き方 | 写すもの |
+| Style | What it draws |
 |---|---|
-| `shade`（影。標準） | 暗い所を塗り、明るい所を残す |
-| `line`（線） | 輪郭と細い線 |
-| `tone`（濃淡） | 明るさそのものと線 |
-| `ramp` | マスごとの明るさだけ（比較用） |
+| `shade` (default) | Fills dark areas and leaves light areas blank |
+| `line` | Outlines and thin lines |
+| `tone` | Brightness itself, plus lines |
+| `ramp` | Only the brightness of each cell, for comparison |
 
-暗い背景に表示するなら `--invert` を付けます。
+Add `--invert` when showing the result on a dark background.
 
-## ブラウザ
+## Browser
 
-Node.jsも使います。次でビルドし、`http-server` が表示するURLを開くとデモが動きます。
+You also need Node.js. Build the demo, then open the URL that `http-server` prints.
 
 ```sh
-rustup target add wasm32-unknown-unknown   # 初回だけ
+rustup target add wasm32-unknown-unknown   # first time only
 node tools/build.mjs
 npx http-server web
 ```
 
-npmには出していないので、`web/` の `engine.js`、`pool.js`、`worker.js` と、ビルドしてできる `kumiji.wasm` を自分のページに置きます。
+kumiji is not on npm. Copy `engine.js`, `pool.js` and `worker.js` from `web/`, along with the built `kumiji.wasm`, into your site.
 
-動画では、行を複数のワーカーで分担する `AaPool` を使います。
+For video, use `AaPool`, which splits the rows across workers.
 
 ```js
 import { sheetFromFont } from "./engine.js";
 import { AaPool } from "./pool.js";
 
 const letters = document.createElement("canvas").getContext("2d");
-// chars は使う文字の列。スペースを含める
+// chars: the characters to use, including a space
 const sheet = sheetFromFont(letters, "16px MyFont", 16, chars);
 const wasm = await (await fetch("./kumiji.wasm")).arrayBuffer();
 const spawn = () => new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
 const pool = await AaPool.create({ wasm, sheet, spawn });
 
-// context の高さは「行数 × pool.dots」にする
+// The height of context must be rows × pool.dots
 const { data } = context.getImageData(0, 0, width, height);
 const { lines } = await pool.convert(data, width, height, { stability: 0.3 });
 ```
 
-ワーカーが要らなければ `AaEngine` を直接使います。`sheet` と `data` は上と同じで、高さは「行数 × `engine.dots`」にします。
+If you don't need workers, use `AaEngine` directly. `sheet` and `data` are the same as above, and the height must be rows × `engine.dots`.
 
 ```js
 import { AaEngine } from "./engine.js";
@@ -60,11 +60,11 @@ engine.input(width, height).set(data);
 const lines = engine.lines(engine.convert({ stability: 0.3 }));
 ```
 
-WebGLのcanvasや `<video>` は、2Dのcanvasに `drawImage` で縮めてから渡します。
+For a WebGL canvas or a `<video>`, first scale it down onto a 2D canvas with `drawImage`.
 
 ## Rust
 
-crates.ioには出していないので、`Cargo.toml` でこのリポジトリを指定します。
+kumiji is not on crates.io. Point `Cargo.toml` at this repository.
 
 ```toml
 [dependencies]
@@ -75,32 +75,32 @@ kumiji = { git = "https://github.com/DaishoYokoyama/kumiji" }
 use kumiji::{Engine, Options};
 
 let mut engine = Engine::new(sheet);
-// luma は画素の明るさの列。高さは「行数 × engine.sheet().dots()」にする
+// luma: the brightness of each pixel. The height must be rows × engine.sheet().dots()
 engine.convert(&luma, width, &Options::default());
 println!("{}", engine.text());
 ```
 
-`sheet` は `Sheet::new` で作ります。同梱のフォントから作る例は、`crates/cli/src/lib.rs` の `sheet` 関数にあります。
+Create `sheet` with `Sheet::new`. For an example that uses the bundled font, see the `sheet` function in `crates/cli/src/lib.rs`.
 
-## 見た目の調整
+## Tuning
 
-名前はJavaScriptとRustで同じです。コマンドでは `--detail 0.5` のように渡します（`stability` を除く）。デモのつまみで試し、「設定をコピー」で持ち出せます。
+The names are the same in JavaScript and Rust. On the command line, pass them as `--detail 0.5` (all except `stability`). You can try them with the sliders in the demo and take the values with "Copy settings".
 
-| 名前 | 標準 | 大きくすると | 効く描き方 |
+| Name | Default | Higher values | Styles |
 |---|---:|---|---|
-| `detail` | 0.5 | 細かい模様や弱い線も拾う（0〜1） | `ramp` 以外 |
-| `prune` | 1 | 短い線を落とす。0なら落とさない | `line`、`tone` |
-| `ink` | 1 | 画数の多い文字を選ぶ | すべて |
-| `whitespace` | 1 | 余白が増える | `ramp` 以外 |
-| `outline` | 1 | 重ねる線が濃くなる | `tone` |
-| `brightness` | 0 | 絵が明るくなる（-1〜1） | `line` 以外 |
-| `contrast` | 1 | 明暗の差が広がる | `line` 以外 |
-| `stability` | 0 | 前のフレームの文字を保つ。動く絵では0.3から試す | `ramp` 以外 |
+| `detail` | 0.5 | Pick up finer patterns and weaker lines (0 to 1) | all but `ramp` |
+| `prune` | 1 | Drop more short lines; 0 keeps them all | `line`, `tone` |
+| `ink` | 1 | Choose denser characters | all |
+| `whitespace` | 1 | Leave more blank space | all but `ramp` |
+| `outline` | 1 | Darken the lines drawn on top | `tone` |
+| `brightness` | 0 | Lighten the picture (-1 to 1) | all but `line` |
+| `contrast` | 1 | Widen the gap between light and dark | all but `line` |
+| `stability` | 0 | Keep the characters of the previous frame; start at 0.3 for moving pictures | all but `ramp` |
 
-## 苦手な絵
+## Limitations
 
-- 小さい顔。文字1つ（16px角）より細かい目や口は写せません。
-- `shade` では、色だけが違い、明るさの近いもの。背景に溶けます。
-- `line` では、毛並みや木の葉に囲まれた淡い輪郭は消えやすく、木目や縞は残ります。明暗の差が小さい写真には `shade` が向きます。
-- `stability` を使うと、動くごく淡い線が消えることがあります。
-- 文字をコピーして掲示板に貼るとずれます。同梱のフォントは、MS Pゴシックと送り幅が違います。
+- Small faces. Eyes and mouths smaller than one character (16px square) can't be drawn.
+- With `shade`, things that differ in color but not in brightness blend into the background.
+- With `line`, faint outlines surrounded by fur or leaves tend to disappear, while wood grain and stripes stay. For low-contrast photos, use `shade`.
+- With `stability`, very faint moving lines may disappear.
+- Text pasted into a message board will be misaligned, because the bundled font's character widths differ from those of MS PGothic.

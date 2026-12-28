@@ -6,8 +6,9 @@ use kumiji::{Engine, Options, Style};
 use kumiji_cli::{HEIGHT, picture, sheet};
 
 const USAGE: &str = "\
-使い方: kumiji <画像> [--rows 40] [--style shade|line|tone|ramp] [--invert] [--png 出力.png] [--time]
-調整: [--detail 0.5] [--prune 1] [--outline 1] [--brightness 0] [--contrast 1] [--ink 1] [--whitespace 1]";
+Usage: kumiji <image> [--rows 40] [--style shade|line|tone|ramp] [--invert] [--png out.png] [--time]
+Tuning: [--detail 0.5] [--prune 1] [--outline 1] [--brightness 0] [--contrast 1] [--ink 1] \
+[--whitespace 1]";
 
 struct Args {
     input: String,
@@ -27,7 +28,7 @@ fn parse() -> Result<Args, Box<dyn Error>> {
         time: false,
     };
     while let Some(arg) = args.next() {
-        let mut value = || args.next().ok_or(format!("{arg} の値がない"));
+        let mut value = || args.next().ok_or(format!("missing value for {arg}"));
         match arg.as_str() {
             "--rows" => parsed.rows = value()?.parse()?,
             "--detail" => parsed.options.detail = value()?.parse()?,
@@ -45,7 +46,7 @@ fn parse() -> Result<Args, Box<dyn Error>> {
                     "ramp" => Style::Ramp,
                     other => {
                         return Err(format!(
-                            "不明なスタイル: {other}（shade、line、tone、ramp から選ぶ）"
+                            "unknown style: {other} (choose from shade, line, tone, ramp)"
                         )
                         .into());
                     }
@@ -55,7 +56,7 @@ fn parse() -> Result<Args, Box<dyn Error>> {
             "--invert" => parsed.options.invert = true,
             "--time" => parsed.time = true,
             _ if arg.starts_with('-') => {
-                return Err(format!("不明なオプション: {arg}\n{USAGE}").into());
+                return Err(format!("unknown option: {arg}\n{USAGE}").into());
             }
             _ => parsed.input = arg,
         }
@@ -77,7 +78,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let converted = started.elapsed();
     print!("{}", engine.text());
     if args.time {
-        eprintln!("{width}x{} 準備 {ready:.2?} 変換 {converted:.2?}", luma.len() / width);
+        eprintln!("{width}x{} setup {ready:.2?} convert {converted:.2?}", luma.len() / width);
     }
 
     if let Some(path) = args.png {

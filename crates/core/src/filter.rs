@@ -1,7 +1,7 @@
-/// [`gaussian`] の半径の上限。
+/// Upper limit on the radius of [`gaussian`].
 const MAX_RADIUS: usize = 6;
 
-/// 片側の重み。`[0]` が中心で、両側を足すと1になる。
+/// Weights for one side. `[0]` is the center, and both sides together sum to 1.
 pub fn gaussian(sigma: f32) -> Vec<f32> {
     let radius = (sigma * 2.5).ceil() as usize;
     let mut half: Vec<f32> =
@@ -11,7 +11,7 @@ pub fn gaussian(sigma: f32) -> Vec<f32> {
     half
 }
 
-/// `f32::max` と違い、wasmでもSIMDの命令になる。
+/// Unlike `f32::max`, this becomes a SIMD instruction on wasm too.
 pub fn larger(a: f32, b: f32) -> f32 {
     if b > a { b } else { a }
 }
@@ -45,7 +45,8 @@ fn convolve(center: &[f32], pairs: &[(&[f32], &[f32])], kernel: &[f32], out: &mu
     }
 }
 
-/// 縦横にぼかす。`edge` が true なら端の画素を外へ延ばし、false なら外を0とみなす。
+/// Blurs vertically and horizontally. If `edge` is true, edge pixels are extended outward. If
+/// false, everything outside is treated as 0.
 pub fn blur(input: &[f32], width: usize, kernel: &[f32], edge: bool, out: &mut Vec<f32>) {
     let height = input.len() / width;
     let radius = kernel.len() - 1;

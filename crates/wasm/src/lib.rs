@@ -1,4 +1,4 @@
-//! ブラウザ向けのバインディング。JavaScript側は `web/engine.js`。
+//! Bindings for the browser. The JavaScript side is `web/engine.js`.
 
 use std::slice;
 
@@ -18,18 +18,18 @@ pub extern "C" fn allocate(bytes: usize) -> *mut u8 {
 }
 
 /// # Safety
-/// `pointer` と `bytes` は [`allocate`] のもので、まだ解放していないこと。
+/// `pointer` and `bytes` must come from [`allocate`] and must not have been released yet.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn release(pointer: *mut u8, bytes: usize) {
     drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(pointer, bytes)) });
 }
 
-/// 文字の見本からエンジンを作る。見本に誤りがあれば null を返す。
+/// Creates an engine from a glyph sheet. Returns null if the sheet is invalid.
 ///
-/// `glyphs` は、文字ごとに「コードポイント」と「送り幅」を並べた u32 の列。
+/// `glyphs` is a sequence of u32 values: a code point and an advance width for each character.
 ///
 /// # Safety
-/// `glyphs` は `count * 2` 個の u32、`coverage` は `coverage_bytes` バイトを指すこと。
+/// `glyphs` must point to `count * 2` u32 values and `coverage` to `coverage_bytes` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn session_new(
     height: usize,
@@ -61,16 +61,16 @@ pub unsafe extern "C" fn session_new(
 }
 
 /// # Safety
-/// `session` は [`session_new`] のもので、まだ解放していないこと。
+/// `session` must come from [`session_new`] and must not have been freed yet.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn session_free(session: *mut Session) {
     drop(unsafe { Box::from_raw(session) });
 }
 
-/// エンジンの中での文字の番号順に、コードポイントを `out` に書く。
+/// Writes the code points to `out`, in the order of the engine's glyph indices.
 ///
 /// # Safety
-/// `out` は、渡した文字の数だけの u32 を書ける場所を指すこと。
+/// `out` must point to space for as many u32 values as there were characters passed in.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn session_chars(session: &Session, out: *mut u32) {
     let glyphs = session.engine.sheet().glyphs();
@@ -78,19 +78,19 @@ pub unsafe extern "C" fn session_chars(session: &Session, out: *mut u32) {
     out.iter_mut().zip(glyphs).for_each(|(out, glyph)| *out = glyph.ch as u32);
 }
 
-/// 絵の1点が、文字の何ピクセルにあたるか。
+/// How many glyph pixels one dot of the picture covers.
 #[unsafe(no_mangle)]
 pub extern "C" fn session_grain(session: &Session) -> usize {
     session.engine.sheet().grain()
 }
 
-/// 1行ぶんの絵の高さ。
+/// Picture height of one row.
 #[unsafe(no_mangle)]
 pub extern "C" fn session_dots(session: &Session) -> usize {
     session.engine.sheet().dots()
 }
 
-/// RGBAの画素を書き込む場所。大きさを変えると場所も変わる。
+/// Where to write the RGBA pixels. Changing the size also moves the location.
 #[unsafe(no_mangle)]
 pub extern "C" fn session_input(session: &mut Session, width: usize, height: usize) -> *mut u8 {
     session.width = width;
@@ -98,13 +98,14 @@ pub extern "C" fn session_input(session: &mut Session, width: usize, height: usi
     session.rgba.as_mut_ptr()
 }
 
-/// 変換の設定を書き込む場所。並びは `web/engine.js` の `LEVELS` と同じ。
+/// Where to write the conversion settings, in the same order as `LEVELS` in `web/engine.js`.
 #[unsafe(no_mangle)]
 pub extern "C" fn session_levels(session: &mut Session) -> *mut f32 {
     session.levels.as_mut_ptr()
 }
 
-/// 書き込まれた画素の、`parts` 行ごとに `part` 行目を変換し、置いた文字の数を返す。
+/// Converts row `part` out of every `parts` rows of the written pixels and returns the number of
+/// placed characters.
 #[unsafe(no_mangle)]
 pub extern "C" fn session_convert(
     session: &mut Session,
@@ -141,7 +142,7 @@ pub extern "C" fn session_placed(session: &Session) -> *const Placed {
     session.engine.art().placed().as_ptr()
 }
 
-/// 行ごとの、`session_placed` での終わりの位置。
+/// Where each row ends in `session_placed`.
 #[unsafe(no_mangle)]
 pub extern "C" fn session_row_ends(session: &Session) -> *const usize {
     session.engine.art().row_ends().as_ptr()
@@ -152,16 +153,18 @@ pub extern "C" fn session_rows(session: &Session) -> usize {
     session.engine.art().row_ends().len()
 }
 
-/// 直前の変換で文字に写そうとした絵。f32が「幅 × 行数 × `session_dots`」だけ並ぶ。
+/// The target of the last conversion: f32 values, width times row count times `session_dots` of
+/// them.
 #[unsafe(no_mangle)]
 pub extern "C" fn session_target(session: &Session) -> *const f32 {
     session.engine.target().as_ptr()
 }
 
-/// 直前の変換の `row` 行目の `x` に向いている文字を、点数の高い順に `glyphs` と `scores` に書き、その数を返す。
+/// Writes the characters best suited to `x` in row `row` of the last conversion to `glyphs` and
+/// `scores`, highest score first, and returns how many were written.
 ///
 /// # Safety
-/// `glyphs` と `scores` は、どちらも `count` 個ぶん書ける場所を指すこと。
+/// `glyphs` and `scores` must each point to space for `count` values.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn session_candidates(
     session: &mut Session,

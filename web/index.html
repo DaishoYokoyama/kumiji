@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>kumiji：画像も動画も、その場でAAに</title>
+<title>kumiji: images and video to ASCII art, live</title>
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#fff,#0c0c0c);--ink:light-dark(#111,#f2f2f2);--soft:light-dark(#6b6b6b,#a0a0a0);--line:light-dark(#d9d9d9,#333);--fill:light-dark(#f3f3f3,#1b1b1b)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
@@ -54,58 +54,58 @@ input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--ink)}
 <body>
 <main>
 <header>
-<h1>画像も動画も、その場でAAに</h1>
-<p class="soft">入れたファイルは端末の中だけで処理し、どこにも送りません。</p>
+<h1>Images and video to ASCII art, live</h1>
+<p class="soft">Your files stay on your device. Nothing is uploaded.</p>
 </header>
 <div class="left">
 <div id="top">
-<div id="stage"><canvas id="paper" width="640" height="640" role="img" aria-label="変換したアスキーアート"></canvas></div>
-<p id="status" class="soft" role="status">準備しています…</p>
+<div id="stage"><canvas id="paper" width="640" height="640" role="img" aria-label="Converted ASCII art"></canvas></div>
+<p id="status" class="soft" role="status">Getting ready…</p>
 </div>
 <div class="row">
-<label class="pick main"><input type="file" id="file" accept="image/*,video/*">画像か動画を入れる</label>
-<button type="button" id="pause" aria-pressed="false">止める</button>
-<button type="button" id="copy">文字をコピー</button>
+<label class="pick main"><input type="file" id="file" accept="image/*,video/*">Open image or video</label>
+<button type="button" id="pause" aria-pressed="false">Pause</button>
+<button type="button" id="copy">Copy text</button>
 </div>
 </div>
 <div class="right">
-<div class="group"><span>サンプル</span><div class="row" id="scenes">
-<button type="button" id="scene-mona" data-value="mona">動く線画</button>
-<button type="button" id="scene-solid" data-value="solid">3D（WebGL）</button>
-<button type="button" id="scene-photo" data-value="photo">写真</button>
+<div class="group"><span>Samples</span><div class="row" id="scenes">
+<button type="button" id="scene-mona" data-value="mona">Line art</button>
+<button type="button" id="scene-solid" data-value="solid">3D (WebGL)</button>
+<button type="button" id="scene-photo" data-value="photo">Photo</button>
 </div></div>
-<div class="group"><span>描き方</span><div class="row" id="styles">
-<button type="button" id="style-shade" data-value="shade">影</button>
-<button type="button" id="style-line" data-value="line">線</button>
-<button type="button" id="style-tone" data-value="tone">濃淡</button>
-<button type="button" id="style-ramp" data-value="ramp">明るさだけ（比較用）</button>
+<div class="group"><span>Style</span><div class="row" id="styles">
+<button type="button" id="style-shade" data-value="shade">Shade</button>
+<button type="button" id="style-line" data-value="line">Line</button>
+<button type="button" id="style-tone" data-value="tone">Tone</button>
+<button type="button" id="style-ramp" data-value="ramp">Brightness only</button>
 </div></div>
-<div class="group"><span>見るもの</span><div class="row" id="views">
-<button type="button" id="view-aa" data-value="aa">AA</button>
-<button type="button" id="view-cuts" data-value="cuts">文字の区切り</button>
-<button type="button" id="view-target" data-value="target">文字に写す絵</button>
-<button type="button" id="view-source" data-value="source">元の絵</button>
+<div class="group"><span>View</span><div class="row" id="views">
+<button type="button" id="view-aa" data-value="aa">ASCII art</button>
+<button type="button" id="view-cuts" data-value="cuts">Character bounds</button>
+<button type="button" id="view-target" data-value="target">Target</button>
+<button type="button" id="view-source" data-value="source">Source</button>
 </div></div>
-<section class="panel"><h2>調整</h2>
+<section class="panel"><h2>Tuning</h2>
 <div id="levels"></div>
 <div class="row">
-<button type="button" id="dark" aria-pressed="false">黒い背景</button>
-<button type="button" id="reset">つまみを元に戻す</button>
-<button type="button" id="copy-options">設定をコピー</button>
+<button type="button" id="dark" aria-pressed="false">Dark background</button>
+<button type="button" id="reset">Reset sliders</button>
+<button type="button" id="copy-options">Copy settings</button>
 </div></section>
-<section class="panel group"><h2>使う文字</h2><div class="row" id="charsets">
-<button type="button" id="chars-all" data-value="all">すべて</button>
-<button type="button" id="chars-mark" data-value="mark">記号</button>
-<button type="button" id="chars-kana" data-value="kana">かな</button>
-<button type="button" id="chars-kanji" data-value="kanji">漢字</button>
-<button type="button" id="chars-latin" data-value="latin">英字と半角記号</button>
+<section class="panel group"><h2>Characters</h2><div class="row" id="charsets">
+<button type="button" id="chars-all" data-value="all">All</button>
+<button type="button" id="chars-mark" data-value="mark">Symbols</button>
+<button type="button" id="chars-kana" data-value="kana">Kana</button>
+<button type="button" id="chars-kanji" data-value="kanji">Kanji</button>
+<button type="button" id="chars-latin" data-value="latin">ASCII</button>
 </div>
-<label for="chars">好きな文字だけで描く</label><input type="text" id="chars" placeholder="例：ねこ／＼" autocomplete="off" spellcheck="false" aria-describedby="chars-note">
+<label for="chars">Draw with your own characters</label><input type="text" id="chars" placeholder="e.g. ねこ／＼" autocomplete="off" spellcheck="false" aria-describedby="chars-note">
 <p id="chars-note" class="soft" role="status"></p></section>
-<section class="panel"><h2>1フレームの処理時間</h2><dl id="meter"></dl><p class="soft" id="rate"></p></section>
-<section class="panel"><h2>文字の選ばれ方</h2><p class="soft" id="why">AAの文字を押すと、その位置の候補と点数が出ます。</p><ol id="choices"></ol></section>
+<section class="panel"><h2>Time per frame</h2><dl id="meter"></dl><p class="soft" id="rate"></p></section>
+<section class="panel"><h2>Why this character?</h2><p class="soft" id="why">Click a character to see the candidates for that position and their scores.</p><ol id="choices"></ol></section>
 </div>
-<p class="soft" id="credit">文字の形は、IPA Pゴシックから作った派生フォント「AA Lattice Gothic」（<a href="https://github.com/DaishoYokoyama/kumiji/tree/main/fonts">IPAフォントライセンスv1.0</a>）です。写真のサンプルはNASAの公開画像です。動く線画は、匿名掲示板で生まれた作者不詳のキャラクター「モナー」を描いたものです。</p>
+<p class="soft" id="credit">The glyphs come from AA Lattice Gothic, a font derived from IPA PGothic (<a href="https://github.com/DaishoYokoyama/kumiji/tree/main/fonts">IPA Font License v1.0</a>). The photo is a public image from NASA. The line art shows Mona, a character of unknown authorship from Japanese message boards.</p>
 </main>
 <script type="module" src="./demo.js"></script>
 </body>

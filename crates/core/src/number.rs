@@ -1,11 +1,12 @@
-//! 照合に使う数の形。wasm の SIMD には16ビット整数の積和があるので整数、ほかでは `f32` が速い。
+//! Number types used for matching. wasm SIMD has a multiply-add for 16-bit integers, so integers
+//! are used there. Elsewhere `f32` is faster.
 
 pub const LANES: usize = 8;
 
-/// 絵の1列、または文字8つぶん。
+/// One picture column, or one value for each of 8 glyphs.
 pub type Column = [Number; LANES];
 
-/// 隣り合う2つの成分を、[`place`] の並びで [`LANES`] 組入れたもの。
+/// [`LANES`] pairs of adjacent components, laid out in [`place`] order.
 pub type Row = [Number; LANES * 2];
 
 #[cfg(target_feature = "simd128")]
@@ -65,13 +66,13 @@ mod imp {
         [r0, r1, r2, r3, r4, r5, r6, r7].map(column)
     }
 
-    /// 差のいちばん大きい成分が `limit` を超えるか。
+    /// Whether the largest component difference exceeds `limit`.
     pub fn apart(a: &Column, b: &Column, limit: f32) -> bool {
         let gap = i16x8_abs(i16x8_sub_sat(load(*a), load(*b)));
         v128_any_true(i16x8_gt(gap, i16x8_splat(limit as i16)))
     }
 
-    /// 二乗和。列の長さが `i16` に収まることを前提にする。
+    /// Sum of squares. Assumes the norm of the column fits in an `i16`.
     pub fn energy(values: &Column) -> f32 {
         let squares = i32x4_dot_i16x8(load(*values), load(*values));
         let pairs = i32x4_add(squares, i32x4_shuffle::<2, 3, 0, 1>(squares, squares));
@@ -122,7 +123,7 @@ mod imp {
         std::array::from_fn(|x| rows.map(|row| row[x]))
     }
 
-    /// 差のいちばん大きい成分が `limit` を超えるか。
+    /// Whether the largest component difference exceeds `limit`.
     pub fn apart(a: &Column, b: &Column, limit: f32) -> bool {
         a.iter().zip(b).any(|(a, b)| (a - b).abs() > limit)
     }

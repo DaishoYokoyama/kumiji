@@ -1,7 +1,8 @@
-//! 速くするための近似で、どれだけ損をしているかを測る。
+//! Measures how much score the speed approximations lose.
 //!
-//! 近似も枝刈りもしない総当たりの動的計画法で本当の最高点を出し、エンジンの並びを同じ式で採点して比べる。
-//! 使い方: cargo run --release --example optimality -- 行数 画像...
+//! An exhaustive dynamic programming search with no approximation or pruning finds the true best
+//! score. The engine's output is scored with the same formula and compared with it.
+//! Usage: cargo run --release --example optimality -- <rows> <image>...
 
 use kumiji::{Engine, Options, Sheet, Style};
 use kumiji_cli::{picture, sheet};
@@ -9,7 +10,7 @@ use kumiji_cli::{picture, sheet};
 const SIGMA: f32 = 1.0;
 const PER_MARK: f32 = 0.4;
 
-/// 文字の形をぼかし、エンジンに渡す絵と同じ細かさの点にしたもの。
+/// Glyph shapes, blurred and reduced to the dot resolution of the picture given to the engine.
 fn shapes(sheet: &Sheet) -> Vec<Vec<f32>> {
     let weight = |d: i32| (-((d * d) as f32) / (2.0 * SIGMA * SIGMA)).exp();
     let total: f32 = (-3..=3).map(weight).sum();
@@ -39,7 +40,7 @@ fn shapes(sheet: &Sheet) -> Vec<Vec<f32>> {
         .collect()
 }
 
-/// `x` はピクセル。点と点の間は、両隣の点を混ぜる。
+/// `x` is in pixels. Between dots, the two neighboring dots are blended.
 fn gain(shape: &[f32], advance: usize, strip: &[f32], dots: usize, x: usize, grain: usize) -> f32 {
     let (left, share) = (x / grain, (x % grain) as f32 / grain as f32);
     let across = advance.div_ceil(grain);
@@ -57,7 +58,7 @@ fn gain(shape: &[f32], advance: usize, strip: &[f32], dots: usize, x: usize, gra
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let rows: usize = args.next().ok_or("行数がない")?.parse()?;
+    let rows: usize = args.next().ok_or("missing row count")?.parse()?;
     let shapes = shapes(&sheet()?);
     let (grain, dots) = (sheet()?.grain(), sheet()?.dots());
     for path in args {
@@ -108,7 +109,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 highest += best.iter().copied().fold(0.0, f32::max);
             }
             println!(
-                "{path} {style:?}: エンジン {:.2}% / 左から順に選ぶだけ {:.2}%（総当たりの最高点を100%とする）",
+                "{path} {style:?}: engine {:.2}% / greedy left to right {:.2}% \
+                 (exhaustive search best = 100%)",
                 reached / highest * 100.0,
                 greedy / highest * 100.0
             );

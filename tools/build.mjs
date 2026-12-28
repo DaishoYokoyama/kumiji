@@ -1,6 +1,6 @@
-// デモをビルドする。使い方: node tools/build.mjs [--single 出力.html]
+// Builds the demo. Usage: node tools/build.mjs [--single out.html]
 //
-// ふつうは web/ にwasmとフォントを置く。--single を付けると、全部を1つのHTMLに埋め込んだものも作る。
+// Puts the wasm and the font in web/. With --single, also writes one HTML file with everything embedded.
 import { execFileSync } from "node:child_process";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";

@@ -1,7 +1,7 @@
-"""IPA Pゴシックから、AA用の文字だけを抜き出し、16pxで送り幅が整数になるように揃えたフォントを作る。
+"""Builds a font from IPA PGothic with only the ASCII art characters and whole-pixel advance widths at 16px.
 
-使い方: python3 fonts/build.py <ipagp.ttf> <出力フォルダ>
-出力フォルダの charset.txt が使いたい文字、書き出す glyphs.txt が実際に入った文字。
+Usage: python3 fonts/build.py <ipagp.ttf> <output folder>
+charset.txt in the output folder lists the characters you want. glyphs.txt is written with those that made it in.
 """
 import sys
 from fontTools import subset
@@ -16,9 +16,9 @@ chars = sorted({c for c in open(f"{out}/charset.txt", encoding="utf-8").read() i
 font = TTFont(source)
 missing = [c for c in chars if ord(c) not in font.getBestCmap()]
 if missing:
-    print("元のフォントにない文字を外した:", "".join(missing))
+    print("Dropped, not in the source font:", "".join(missing))
 
-# 送り幅から大きくはみ出す文字は、隣の文字に重なって見本どおりに見えないので使わない。
+# Skip glyphs that overflow their advance width by a lot: they would overlap their neighbors.
 glyphs, widths, names = font["glyf"], font["hmtx"], font.getBestCmap()
 slack = font["head"].unitsPerEm // EM_PX
 def overflows(ch):
@@ -29,7 +29,7 @@ def overflows(ch):
 chars = [c for c in chars if c not in missing]
 wide = [c for c in chars if overflows(c)]
 if wide:
-    print("送り幅からはみ出す文字を外した:", "".join(wide))
+    print("Dropped, overflowing the advance width:", "".join(wide))
 chars = [c for c in chars if c not in wide]
 with open(f"{out}/glyphs.txt", "w", encoding="utf-8") as f:
     f.write("".join(chars))
@@ -47,7 +47,7 @@ glyf, hmtx = font["glyf"], font["hmtx"]
 for name in font.getGlyphOrder():
     advance, bearing = hmtx[name]
     snapped = max(3, round(advance / unit)) * unit
-    # 半角スペースはMS Pゴシックと同じ5px。4pxだと空白の並びで作れる位置が減る。
+    # The half-width space is 5px, as in MS PGothic. At 4px, runs of spaces could reach fewer positions.
     if name == font.getBestCmap().get(0x20):
         snapped = 5 * unit
     shift = (snapped - advance) // 2
@@ -71,4 +71,4 @@ for record in list(font["name"].names):
 font.save(f"{out}/aa-lattice-gothic.ttf")
 font.flavor = "woff2"
 font.save(f"{out}/aa-lattice-gothic.woff2")
-print(len(font.getBestCmap()), "文字")
+print(len(font.getBestCmap()), "characters")

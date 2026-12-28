@@ -1,7 +1,7 @@
-// Rustのエンジンを呼ぶ薄いラッパー。canvasを使うのは sheetFromFont だけ。
+// Thin wrapper around the Rust engine. Only sheetFromFont uses a canvas.
 //
-// input、convert、target が返す配列はwasmのメモリを直接見ている。次にどれかのメソッドを呼ぶと無効になる
-// ことがあるので、残すなら slice する。
+// The arrays returned by input, convert and target are views into wasm memory. Any later call may
+// invalidate them, so slice them to keep the contents.
 
 export const STYLES = { line: 0, tone: 1, ramp: 2, shade: 3 };
 
@@ -29,9 +29,9 @@ export class AaEngine {
   constructor(wasm, session, count) {
     this.#wasm = wasm;
     this.#session = session;
-    /** 渡す絵の、1行ぶんの高さ。 */
+    /** Height of one row of the input picture. */
     this.dots = wasm.session_dots(session);
-    /** 絵の1点が、文字の何ピクセルにあたるか。結果の位置はピクセルで返る。 */
+    /** Font pixels per dot of the picture. Positions in results are in font pixels. */
     this.grain = wasm.session_grain(session);
     const pointer = wasm.allocate(count * 4);
     wasm.session_chars(session, pointer);
@@ -53,17 +53,17 @@ export class AaEngine {
     const session = wasm.session_new(sheet.height, glyphs, count, coverage, sheet.coverage.length);
     wasm.release(glyphs, count * 8);
     wasm.release(coverage, sheet.coverage.length);
-    if (!session) throw new Error("文字の見本が正しくない");
+    if (!session) throw new Error("Invalid glyph sheet");
     return new AaEngine(wasm, session, count);
   }
 
-  /** RGBAの画素を入れる場所。高さは「行数 × dots」。変換のたびに受け取り直す。 */
+  /** Where to write the RGBA pixels. The height is rows × dots. Get it anew for every conversion. */
   input(width, height) {
     const pointer = this.#wasm.session_input(this.#session, width, height);
     return new Uint8ClampedArray(this.#wasm.memory.buffer, pointer, width * height * 4);
   }
 
-  /** part と parts を渡すと、parts 行ごとに part 行目だけを変換する。ほかの行は空になる。 */
+  /** With part and parts, converts only row part of every parts rows. The others stay empty. */
   convert(options = {}, part = 0, parts = 1) {
     const wasm = this.#wasm;
     const session = this.#session;
@@ -83,7 +83,7 @@ export class AaEngine {
     };
   }
 
-  /** 直前の変換で文字に写そうとした絵。高さは「行数 × dots」。 */
+  /** The target picture of the last conversion. The height is rows × dots. */
   target(width) {
     const wasm = this.#wasm;
     const pointer = wasm.session_target(this.#session);
@@ -91,7 +91,7 @@ export class AaEngine {
     return new Float32Array(wasm.memory.buffer, pointer, length);
   }
 
-  /** 直前の変換の、row行目のxから置くのに向いている文字。点数の高い順。 */
+  /** The best characters to place at x in a row of the last conversion, highest score first. */
   candidates(row, x, count) {
     const wasm = this.#wasm;
     const pointer = wasm.allocate(count * 8);
@@ -105,7 +105,7 @@ export class AaEngine {
     return list;
   }
 
-  /** 結果を行ごとの文字列にする。 */
+  /** Turns a result into one string per row. */
   lines(result) {
     return toLines(this.chars, result);
   }
@@ -126,10 +126,10 @@ export function toLines(chars, { placed, rowEnds }) {
 }
 
 /**
- * canvas に描けるフォントから文字の見本を作る。
+ * Builds a glyph sheet from any font the canvas can draw.
  *
- * context の canvas は大きさを変えて使うので、専用のものを渡す。font は "16px 名前" の形で、
- * 行の高さと同じ大きさにする。
+ * Pass a dedicated context, because its canvas gets resized. font looks like "16px Name", and its
+ * size must equal the row height.
  */
 export function sheetFromFont(context, font, height, chars) {
   const cell = height * 2;
@@ -146,7 +146,7 @@ export function sheetFromFont(context, font, height, chars) {
     const { width, actualBoundingBoxLeft: left, actualBoundingBoxRight: right } =
       context.measureText(ch);
     const advance = Math.round(width);
-    // 送り幅からはみ出す文字は、隣と重なって見本どおりに見えないので使わない。
+    // Skip glyphs that overflow their advance width: they would overlap their neighbors.
     if (advance < 1 || advance > cell || left > 1 || right > advance + 1) continue;
     context.fillStyle = "#fff";
     context.fillRect(0, 0, cell, cell);

@@ -4,49 +4,51 @@ use crate::Sheet;
 use crate::filter::{add_scaled, blur, gaussian};
 use crate::number::{LANES, Number, Row, place};
 
-/// 絵の1列を表す数の個数。
+/// Number of values that represent one picture column.
 pub const DOWN: usize = LANES;
-/// 文字の形を表す数の個数。[`LANES`] の倍数。
+/// Number of values that represent a glyph shape. A multiple of [`LANES`].
 pub const RANK: usize = 24;
 
-/// 文字の見本を当てはめるときの、ぼかしの強さ（ピクセル）。
+/// Blur strength, in pixels, used when matching the glyph sheet.
 pub const MATCH_SIGMA: f32 = 1.0;
 
-/// 全文字の形を、少ない枚数の基底画像の重み付き和で表したもの。形は、絵と同じ点の細かさで持つ。
+/// All glyph shapes as weighted sums of a few basis images, at the same dot resolution as pictures.
 pub struct Basis {
-    /// 1行ぶんの絵の高さ。
+    /// Picture height of one row.
     pub dots: usize,
-    /// 絵の列を [`DOWN`] 個の数にまとめる重み。`[行][成分]`。まとめなくてよいときは空。
+    /// Weights that reduce a picture column to [`DOWN`] values, as `[row][component]`. Empty when
+    /// no reduction is needed.
     pub vertical: Vec<[f32; DOWN]>,
-    /// 基底画像。`[基底の組][列 * (DOWN / 2) + 成分の組]`。1は [`WEIGHT_ONE`]。
+    /// Basis images, `[basis group][column * (DOWN / 2) + component pair]`. A weight of 1 is stored
+    /// as [`WEIGHT_ONE`].
     pub pictures: [Vec<Row>; RANK / LANES],
     pub classes: Vec<Class>,
     pub blocks: Vec<Block>,
-    /// `[i]` は、`i * 2` 番目とその次の [`Block`] のもの。
+    /// `[i]` belongs to [`Block`] number `i * 2` and the one after it.
     pub coefficients: Vec<Twin>,
-    /// 係数の1を表す整数。
+    /// The integer that stands for a coefficient of 1.
     pub scale: f32,
     ink: Vec<f32>,
 }
 
-/// 送り幅が同じ文字の集まり。
+/// The glyphs that share an advance width.
 pub struct Class {
-    /// 送り幅（ピクセル）。
+    /// Advance width in pixels.
     pub advance: usize,
     pub blank: Option<u16>,
-    /// 空白のほかで、形の二乗和がいちばん小さい文字の、二乗和。
+    /// The smallest sum of squares among the shapes of non-blank glyphs.
     pub lightest: f32,
-    /// 空白のほかの文字。
+    /// The non-blank glyphs.
     pub blocks: Range<usize>,
 }
 
-/// 送り幅が同じ文字の組。足りない所には、最後の文字をくり返して入れる。
+/// A block of glyphs with the same advance width. Unused slots repeat the last glyph.
 pub struct Block {
     pub glyphs: [u16; LANES],
     pub energy: [f32; LANES],
 }
 
-/// [`Block`] 2つぶんの係数。`[成分の組][2つのどちらか]`。
+/// Coefficients of two [`Block`]s, `[component pair][which of the two]`.
 pub type Twin = [[Row; 2]; RANK / 2];
 
 struct Shape {
@@ -56,7 +58,7 @@ struct Shape {
 }
 
 impl Basis {
-    /// `sheet` の文字のうち `skip` を除いたものから作る。
+    /// Builds from the glyphs of `sheet` except `skip`.
     pub fn new(sheet: &Sheet, skip: Option<usize>) -> Self {
         let (height, grain) = (sheet.dots(), sheet.grain());
         let area = (grain * grain) as f32;
@@ -201,8 +203,8 @@ impl Basis {
     }
 }
 
-/// 係数の列のいちばん長いものを、整数でこの長さにそろえる。i16 の列 [`RANK`] 個との内積が
-/// i32 に収まる。
+/// The longest coefficient vector is scaled to this length in integers, so that its dot product
+/// with a vector of [`RANK`] i16 values fits in an i32.
 const LONGEST: f32 = 4096.0;
 pub const WEIGHT_ONE: f32 = 4096.0;
 
@@ -243,7 +245,7 @@ fn principal_axes(
         .collect()
 }
 
-/// ヤコビ法による対称行列の固有分解。固有ベクトルは行に入る。
+/// Eigendecomposition of a symmetric matrix by the Jacobi method. Eigenvectors are in the rows.
 fn symmetric_eigen(mut matrix: Vec<f64>, size: usize) -> (Vec<f64>, Vec<f64>) {
     let mut vectors = vec![0.0; size * size];
     (0..size).for_each(|i| vectors[i * size + i] = 1.0);

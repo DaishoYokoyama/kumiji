@@ -1,5 +1,6 @@
-//! 文字のちらつきを測る。同じ絵に、フレームごとに違うノイズを乗せ、前のフレームと同じ文字が同じ位置に残った割合を出す。
-//! 使い方: cargo run --release --example flicker -- 行数 画像...
+//! Measures character flicker. Adds different noise to the same picture in each frame and reports
+//! the share of characters that stayed at the same position as in the previous frame.
+//! Usage: cargo run --release --example flicker -- <rows> <image>...
 
 use std::collections::HashSet;
 
@@ -8,7 +9,7 @@ use kumiji_cli::{picture, sheet};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let rows: usize = args.next().ok_or("行数がない")?.parse()?;
+    let rows: usize = args.next().ok_or("missing row count")?.parse()?;
     for path in args {
         let (clean, width) = picture(&path, rows, &sheet()?)?;
         for style in [Style::Shade, Style::Line, Style::Tone] {
@@ -41,7 +42,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     previous = current;
                 }
-                print!("  加点{stability}: {:.0}%", kept as f64 / total as f64 * 100.0);
+                print!("  bonus {stability}: {:.0}%", kept as f64 / total as f64 * 100.0);
             }
             println!();
         }

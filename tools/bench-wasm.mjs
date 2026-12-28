@@ -1,5 +1,5 @@
-// wasm版の速さをNode.jsで測る。変わらない所の計算は使い回されるので、絵を少しずつ横に流して測る。
-// 使い方: node tools/bench-wasm.mjs wasmファイル canvasパッケージの場所 行数 画像...
+// Measures the speed of the wasm build in Node.js. Unchanged areas are reused, so the picture scrolls sideways.
+// Usage: node tools/bench-wasm.mjs <wasm file> <path to the canvas package> <rows> <image>...
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { AaEngine, sheetFromFont } from "../web/engine.js";
@@ -25,7 +25,7 @@ for (const path of images) {
     context.drawImage(image, -i, 0, width + 40, height);
     return context.getImageData(0, 0, width, height).data;
   });
-  const row = [path.split("/").at(-1), `${width}x${height}`, `準備 ${ready.toFixed(1)}`];
+  const row = [path.split("/").at(-1), `${width}x${height}`, `setup ${ready.toFixed(1)}ms`];
   for (const style of ["shade", "line", "tone", "ramp"]) {
     const copies = [];
     const converts = [];
@@ -38,7 +38,7 @@ for (const path of images) {
       const c = performance.now();
       if (i >= 10) copies.push(b - a), converts.push(c - b);
     }
-    row.push(`${style} ${median(converts).toFixed(1)}ms（コピー ${median(copies).toFixed(2)}ms、${count}文字）`);
+    row.push(`${style} ${median(converts).toFixed(1)}ms (copy ${median(copies).toFixed(2)}ms, ${count} characters)`);
   }
   engine.free();
   console.log(row.join(" | "));

@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 古いほうは、Cargo.toml の rust-version、README、docs/usage.md と揃える。
+        # Keep the older one in sync with rust-version in Cargo.toml, README.md and docs/usage.md.
         rust: ["1.88", stable]
     steps:
       - uses: actions/checkout@v7
@@ -26,7 +26,7 @@ jobs:
 
   deploy:
     needs: test
-    # 無料プランでは、非公開のリポジトリで GitHub Pages を使えない。
+    # GitHub Pages is not available for private repositories on the free plan.
     if: github.ref == 'refs/heads/main' && !github.event.repository.private
     runs-on: ubuntu-latest
     permissions:

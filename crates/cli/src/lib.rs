@@ -7,10 +7,11 @@ use kumiji::{Glyph, Sheet};
 const FONT: &[u8] = include_bytes!("../../../fonts/aa-lattice-gothic.ttf");
 const CHARSET: &str = include_str!("../../../fonts/glyphs.txt");
 
-/// 行の高さ（ピクセル）。同梱のフォントは、この大きさで送り幅が整数になる。
+/// Row height in pixels. At this size, the bundled font has integer advance widths.
 pub const HEIGHT: usize = 16;
 
-/// 画像を読み、`rows` 行ぶんの大きさの明るさの絵にして、幅と一緒に返す。
+/// Reads an image, scales it to a brightness picture `rows` rows high, and returns it with its
+/// width.
 pub fn picture(path: &str, rows: usize, sheet: &Sheet) -> Result<(Vec<u8>, usize), Box<dyn Error>> {
     let source = image::open(path)?.to_luma8();
     let height = rows * sheet.dots();
@@ -19,11 +20,11 @@ pub fn picture(path: &str, rows: usize, sheet: &Sheet) -> Result<(Vec<u8>, usize
     Ok((small.into_raw(), width))
 }
 
-/// 同梱のフォントから、変換に使う文字の見本を作る。
+/// Builds the glyph sheet used for conversion from the bundled font.
 pub fn sheet() -> Result<Sheet, Box<dyn Error>> {
     let font = FontRef::try_from_slice(FONT)?;
     let scaled =
-        font.as_scaled(font.pt_to_px_scale(HEIGHT as f32 * 0.75).ok_or("大きさのないフォント")?);
+        font.as_scaled(font.pt_to_px_scale(HEIGHT as f32 * 0.75).ok_or("the font has no size")?);
     let mut glyphs = Vec::new();
     let mut coverage = Vec::new();
     for ch in CHARSET.chars().filter(|ch| *ch != '\n') {

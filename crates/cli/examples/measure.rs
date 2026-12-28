@@ -1,5 +1,6 @@
-//! 速さを測る。変わらない所の計算は使い回されるので、絵を1点ずつ横にずらして測る。
-//! 使い方: cargo run --release --example measure -- 行数 画像...
+//! Measures speed. Work for unchanged areas is reused, so the picture is shifted sideways by one
+//! dot before each run.
+//! Usage: cargo run --release --example measure -- <rows> <image>...
 
 use std::time::Instant;
 
@@ -8,9 +9,10 @@ use kumiji_cli::{picture, sheet};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let rows: usize = args.next().ok_or("行数がない")?.parse()?;
+    let rows: usize = args.next().ok_or("missing row count")?.parse()?;
     println!(
-        "| 画像 | 大きさ | 文字数 | 影 ms | 線 ms | 濃淡 ms | 明るさだけ ms |\n|---|---|---:|---:|---:|---:|---:|"
+        "| image | size | characters | shade ms | line ms | tone ms | ramp ms |\n\
+         |---|---|---:|---:|---:|---:|---:|"
     );
     for path in args {
         let mut engine = Engine::new(sheet()?);

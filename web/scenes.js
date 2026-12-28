@@ -1,4 +1,4 @@
-// デモのサンプル。どれも { aspect, live, draw(context, width, height, 秒) } の形。
+// Samples for the demo, each shaped like { aspect, live, draw(context, width, height, seconds) }.
 
 export function mona() {
   return {
@@ -20,7 +20,7 @@ export function mona() {
         context.stroke(new Path2D(path));
       };
 
-      // 腕と体のつなぎ目は、あとから塗る体の白で隠す。
+      // Draw the arm first: the white fill of the body hides where they join.
       context.translate(570, 610);
       context.rotate(0.12 + wave * 0.14);
       stroke("M-10 -30C60 -50 115 -100 145 -170C165 -220 230 -195 212 -140C185 -55 110 20 10 55");
@@ -74,7 +74,7 @@ export function solid() {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 480;
   const gl = canvas.getContext("webgl");
-  if (!gl) throw new Error("このブラウザではWebGLを使えません");
+  if (!gl) throw new Error("This browser does not support WebGL");
   const program = gl.createProgram();
   for (const [kind, source] of [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, FRAGMENT]]) {
     const shader = gl.createShader(kind);
@@ -85,7 +85,7 @@ export function solid() {
   gl.bindAttribLocation(program, 0, "p");
   gl.linkProgram(program);
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    throw new Error("WebGLのサンプルを用意できませんでした");
+    throw new Error("Could not set up the WebGL sample");
   }
   gl.useProgram(program);
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
@@ -131,10 +131,10 @@ export async function movie(url) {
   Object.assign(video, { src: url, muted: true, loop: true, playsInline: true });
   await new Promise((resolve, reject) => {
     video.onloadeddata = resolve;
-    video.onerror = () => reject(new Error("この動画の形式は、このブラウザで再生できません"));
+    video.onerror = () => reject(new Error("This browser cannot play this video format"));
     video.load();
   });
-  if (!video.videoWidth) throw new Error("映像が入っていないか、このブラウザで再生できない形式です");
+  if (!video.videoWidth) throw new Error("The file has no video, or this browser cannot play its format");
   return {
     ...still(video, video.videoWidth, video.videoHeight),
     live: true,

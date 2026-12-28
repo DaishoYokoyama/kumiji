@@ -1,14 +1,14 @@
 use std::fmt;
 
-/// 1文字ぶんの情報。
+/// Information about one character.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Glyph {
     pub ch: char,
-    /// 送り幅（ピクセル）。
+    /// Advance width in pixels.
     pub advance: u16,
 }
 
-/// 変換に使う文字の見本。送り幅の小さい順に並ぶ。
+/// The glyph sheet used for conversion. Glyphs are sorted by advance width, narrowest first.
 pub struct Sheet {
     height: usize,
     glyphs: Vec<Glyph>,
@@ -28,15 +28,15 @@ pub enum SheetError {
 impl fmt::Display for SheetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoSpace => write!(f, "半角スペースか全角スペースが要る"),
-            Self::BadHeight => write!(f, "行の高さは1から{}まで", Sheet::MAX_SIDE),
+            Self::NoSpace => write!(f, "a half-width or full-width space is required"),
+            Self::BadHeight => write!(f, "row height must be from 1 to {}", Sheet::MAX_SIDE),
             Self::BadAdvance(ch) => {
-                write!(f, "{ch:?} の送り幅が1から{}の範囲にない", Sheet::MAX_SIDE)
+                write!(f, "advance width of {ch:?} is not in the range 1 to {}", Sheet::MAX_SIDE)
             }
             Self::CoverageLength { expected, actual } => {
-                write!(f, "文字の画像は{expected}バイト要るが{actual}バイトだった")
+                write!(f, "glyph images need {expected} bytes but got {actual}")
             }
-            Self::TooManyGlyphs => write!(f, "文字は{}個まで", u16::MAX),
+            Self::TooManyGlyphs => write!(f, "at most {} characters are allowed", u16::MAX),
         }
     }
 }
@@ -46,7 +46,8 @@ impl std::error::Error for SheetError {}
 impl Sheet {
     pub const MAX_SIDE: usize = 64;
 
-    /// `coverage` は、文字ごとに「送り幅 × 高さ」の塗り具合（0から255、行優先）を `glyphs` の順につなげたもの。
+    /// `coverage` concatenates, in `glyphs` order, an advance width by height map for each
+    /// character, row-major, with coverage from 0 to 255.
     pub fn new(height: usize, glyphs: Vec<Glyph>, coverage: &[u8]) -> Result<Self, SheetError> {
         if height == 0 || height > Self::MAX_SIDE {
             return Err(SheetError::BadHeight);
@@ -89,12 +90,12 @@ impl Sheet {
         self.height
     }
 
-    /// 渡す絵の1点が、文字の見本の縦横何ピクセルにあたるか。
+    /// How many glyph sheet pixels, across and down, one dot of the input picture covers.
     pub fn grain(&self) -> usize {
         (1..=self.height / 8).rev().find(|grain| self.height.is_multiple_of(*grain)).unwrap_or(1)
     }
 
-    /// 渡す絵の、1行ぶんの高さ。
+    /// Height of one row of the input picture.
     pub fn dots(&self) -> usize {
         self.height / self.grain()
     }
@@ -103,7 +104,7 @@ impl Sheet {
         &self.glyphs
     }
 
-    /// 文字の画像。幅は送り幅、高さは [`Sheet::height`]。
+    /// The glyph image. Its width is the advance width, and its height is [`Sheet::height`].
     pub fn coverage(&self, glyph: usize) -> &[u8] {
         let start = self.offsets[glyph];
         &self.coverage[start..start + self.glyphs[glyph].advance as usize * self.height]

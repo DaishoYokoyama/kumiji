@@ -26,7 +26,7 @@ struct Peak {
     label: u32,
 }
 
-/// `parent` が自分でないものは、ほかの線にまとめてある。
+/// A stroke whose `parent` is not itself has been merged into another stroke.
 #[derive(Clone, Copy)]
 struct Stroke {
     parent: u32,
@@ -40,8 +40,8 @@ struct Stroke {
 }
 
 impl Lines {
-    /// 線の強さを0〜1で返す。
-    /// `settle` が true なら、前回とほとんど変わらない場所のノイズをならす。
+    /// Returns line strength from 0 to 1.
+    /// If `settle` is true, smooths out noise where little has changed since the previous frame.
     pub fn trace(&mut self, ink: &[f32], width: usize, options: &Options, settle: bool) -> &[f32] {
         self.respond(ink, width);
         let settle = settle && (self.settled_width, self.settled.len()) == (width, ink.len());
@@ -65,7 +65,8 @@ impl Lines {
         self.response.iter_mut().zip(&self.surround).for_each(|(line, around)| *line -= around);
     }
 
-    /// 動いた升目まで前のフレームと混ぜると残像が出るので、升目ごとに一番大きい変化で決める。
+    /// Blending the previous frame into a cell that moved leaves ghosting, so the largest change
+    /// within each cell decides the blend.
     fn settle(&mut self, width: usize) {
         const NOISE: f32 = 0.005;
         const LEAST: f32 = 0.1;
@@ -243,10 +244,10 @@ fn root(strokes: &mut [Stroke], mut label: u32) -> u32 {
     label
 }
 
-/// `label` は、まだ無い（[`NONE`]）か、まとめ先の線。
+/// `label` is either not set yet ([`NONE`]) or the stroke to merge into.
 ///
-/// 上の行から順に番号を付けるので、小さい番号を残せば `top` は合っている。
-/// `bottom` は、呼び出し元がこのあと今の行に直す。
+/// Labels are assigned from the top row down, so keeping the smaller one keeps `top` correct.
+/// The caller then updates `bottom` to the current row.
 fn join(strokes: &mut [Stroke], label: u32, other: u32) -> u32 {
     let other = root(strokes, other);
     if label == NONE || label == other {
@@ -269,7 +270,7 @@ struct Broad {
 impl Broad {
     const SHRINK: usize = 2;
 
-    /// `smooth` は [`SURROUND_SIGMA`] でぼかした絵。
+    /// `smooth` is the picture blurred with [`SURROUND_SIGMA`].
     fn new(smooth: &[f32], width: usize) -> Self {
         const SIGMA: f32 = 2.0;
         let shrink = Self::SHRINK as f32;

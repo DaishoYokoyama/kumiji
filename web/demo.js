@@ -7,15 +7,15 @@ const LINE_HEIGHT = 16;
 const WIDEST = 1920;
 const START = { ...DEFAULTS, rows: 30, stability: 0.3 };
 const LEVELS = {
-  rows: { label: "行数", min: 10, max: 60, step: 1 },
-  detail: { label: "細かさ", min: 0, max: 1, styles: ["shade", "line", "tone"] },
-  prune: { label: "短い線を落とす強さ", min: 0, max: 6, styles: ["line", "tone"] },
-  outline: { label: "重ねる線の濃さ", min: 0, max: 4, styles: ["tone"] },
-  brightness: { label: "明るさ", min: -1, max: 1, styles: ["shade", "tone", "ramp"] },
-  contrast: { label: "明暗の差", min: 0, max: 4, styles: ["shade", "tone", "ramp"] },
-  ink: { label: "文字の濃さ", min: 0.3, max: 2.5 },
-  whitespace: { label: "余白の多さ", min: 0, max: 6, styles: ["shade", "line", "tone"] },
-  stability: { label: "ちらつきを抑える強さ", min: 0, max: 1, styles: ["shade", "line", "tone"], live: true },
+  rows: { label: "Rows", min: 10, max: 60, step: 1 },
+  detail: { label: "Detail", min: 0, max: 1, styles: ["shade", "line", "tone"] },
+  prune: { label: "Drop short lines", min: 0, max: 6, styles: ["line", "tone"] },
+  outline: { label: "Outline darkness", min: 0, max: 4, styles: ["tone"] },
+  brightness: { label: "Brightness", min: -1, max: 1, styles: ["shade", "tone", "ramp"] },
+  contrast: { label: "Contrast", min: 0, max: 4, styles: ["shade", "tone", "ramp"] },
+  ink: { label: "Ink", min: 0.3, max: 2.5 },
+  whitespace: { label: "Whitespace", min: 0, max: 6, styles: ["shade", "line", "tone"] },
+  stability: { label: "Stability", min: 0, max: 1, styles: ["shade", "line", "tone"], live: true },
 };
 const CHARSETS = {
   all: /./u,
@@ -25,8 +25,8 @@ const CHARSETS = {
   latin: /[!-~]/,
 };
 const BLANKS = [" ", "\u3000"];
-const STEPS = ["絵の読み出し", "文字を選ぶ", "画面に描く", "入れてから出るまで"];
-// これより増やすと、表示が元の動きから遅れて見える。
+const STEPS = ["Read pixels", "Choose text", "Draw", "End to end"];
+// With more than this, the output visibly lags behind the source.
 const MOST_IN_FLIGHT = 2;
 
 const $ = (id) => document.getElementById(id);
@@ -58,7 +58,7 @@ const say = (text) => ($("status").textContent = text);
 
 async function bytes(path) {
   const response = await fetch(path);
-  if (!response.ok) throw new Error(`${path} を読み込めませんでした`);
+  if (!response.ok) throw new Error(`Could not load ${path}`);
   return response.arrayBuffer();
 }
 
@@ -76,7 +76,7 @@ async function start() {
   pool = await AaPool.create({ wasm, sheet, spawn });
   $("meter").replaceChildren(...STEPS.map(meterRow));
   bind();
-  await open(() => scenes.mona(), "動く線画", "mona");
+  await open(() => scenes.mona(), "Line art", "mona");
   requestAnimationFrame(tick);
 }
 
@@ -84,7 +84,7 @@ function makeSheet(chars) {
   const font = `${LINE_HEIGHT}px "${FONT}"`;
   const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
   context.font = font;
-  // 1行を1つの文字列として描くので、送り幅に端数がある文字を使うと後ろの文字がずれる。
+  // Each row is drawn as one string, so a fractional advance width would shift everything after it.
   const aligned = [...new Set(chars)].filter((ch) => {
     const { width } = context.measureText(ch);
     return !BLANKS.includes(ch) && Math.abs(width - Math.round(width)) < 0.01;
@@ -117,12 +117,12 @@ function meterRow(name) {
 let opening = 0;
 async function open(make, name, scene) {
   const turn = ++opening;
-  say(`${name}を読み込んでいます…`);
+  say(`Loading ${name}…`);
   let next;
   try {
     next = await make();
   } catch (error) {
-    if (turn === opening) say(`${name}を開けませんでした。${error.message}`);
+    if (turn === opening) say(`Could not open ${name}. ${error.message}`);
     return;
   }
   if (turn !== opening) {
@@ -137,7 +137,7 @@ async function open(make, name, scene) {
   clock = 0;
   if (next.video) {
     next.video.onerror = () => {
-      if (turn === opening) say(`${name}の再生が途中で止まりました。${next.video.error?.message ?? ""}`);
+      if (turn === opening) say(`${name} stopped playing. ${next.video.error?.message ?? ""}`);
     };
     if (next.video.requestVideoFrameCallback) watchVideo(next);
   }
@@ -181,7 +181,7 @@ function tick(now) {
 function giveUp(error) {
   source?.close?.();
   source = undefined;
-  say(`変換できませんでした。${error.message}`);
+  say(`Could not convert. ${error.message}`);
 }
 
 function convert() {
@@ -257,7 +257,7 @@ function show() {
   const tallest = parseFloat(getComputedStyle(paper).maxHeight);
   const shown = Math.min(stage.clientWidth, (tallest * width) / (rowEnds.length * LINE_HEIGHT));
   const sharpness = Math.min(devicePixelRatio || 1, source?.live && !settings.paused ? 2 : 3);
-  // 行の高さを整数にして、行ごとに描き直しても境目が残らないようにする。
+  // Keep the row height whole, so that redrawing single rows leaves no seams.
   const cell = Math.max(1, Math.round((shown * sharpness * LINE_HEIGHT) / width));
   const scale = cell / LINE_HEIGHT;
   const [w, h] = [Math.max(1, Math.round(width * scale)), rowEnds.length * cell];
@@ -302,7 +302,7 @@ function show() {
   context.fontKerning = "none";
   context.textRendering = "geometricPrecision";
   const { lines } = result;
-  // 字形は行の枠から少しはみ出すので、隣の行も描き直す。
+  // Glyphs stick out of their row a little, so redraw the neighboring rows too.
   const spill = Math.ceil(cell / 4);
   for (let first = 0, last; first < lines.length; first = last + 1) {
     last = first;
@@ -349,22 +349,23 @@ function report() {
     bar.firstChild.style.width = `${Math.min(100, (time / Math.max(total, 1000 / 30)) * 100)}%`;
     value.textContent = `${time.toFixed(1)} ms`;
   });
-  const parts = [`${result.across}×${result.height}の絵から${result.placed.length / 2}文字`];
+  const size = `${result.across}×${result.height}`;
+  const parts = [`${result.placed.length / 2} characters from ${size} pixels`];
   if (source.live && samples.length > 1) {
     const span = samples.at(-1).shown - samples[0].shown;
-    parts.push(`1秒に${Math.round(((samples.length - 1) / span) * 1000)}フレーム`);
+    parts.push(`${Math.round(((samples.length - 1) / span) * 1000)} frames per second`);
   }
-  if (result.parts > 1) parts.push(`${result.parts}つに分けて変換`);
+  if (result.parts > 1) parts.push(`split into ${result.parts} parts`);
   if (videoFrames.shown) {
-    parts.push(`動画の${videoFrames.shown}フレームのうち${videoFrames.converted}フレームを変換`);
+    parts.push(`${videoFrames.converted} of ${videoFrames.shown} video frames converted`);
   }
-  $("rate").textContent = parts.join("、");
+  $("rate").textContent = parts.join(", ");
 }
 
 async function explain(event) {
   if (result?.version !== version) return;
   if (settings.style === "ramp") {
-    $("why").textContent = "「明るさだけ」では、マスの平均の濃さしか見ていません。";
+    $("why").textContent = "This style looks only at the average darkness of each cell.";
     $("choices").replaceChildren();
     return;
   }
@@ -383,7 +384,7 @@ async function explain(event) {
   const last = index === end - 1;
   if (last && x > result.placed[index * 2 + 1] + LINE_HEIGHT) index = -1;
   if (index < 0) {
-    $("why").textContent = "ここには文字がありません。";
+    $("why").textContent = "There is no character here.";
     $("choices").replaceChildren();
     return;
   }
@@ -392,22 +393,22 @@ async function explain(event) {
   try {
     list = await pool.candidates(row, result.placed[index * 2 + 1], 6);
   } catch (error) {
-    $("why").textContent = `候補を調べられませんでした。${error.message}`;
+    $("why").textContent = `Could not look up the candidates. ${error.message}`;
     $("choices").replaceChildren();
     return;
   }
   const top = list[0];
-  const spoken = (ch) => ({ " ": "半角スペース", "\u3000": "全角スペース" })[ch] ?? ch;
+  const spoken = (ch) => ({ " ": "half-width space", "\u3000": "full-width space" })[ch] ?? ch;
   $("why").textContent =
     top.ch === chosen
-      ? `${row + 1}行目のこの位置では「${spoken(chosen)}」が1位で、行全体でもこれが選ばれました。`
-      : `この位置だけなら「${spoken(top.ch)}」が1位ですが、行全体の合計では「${spoken(chosen)}」を使う並びが選ばれました。`;
+      ? `Row ${row + 1}: “${spoken(chosen)}” scores highest here, and the best row uses it too.`
+      : `“${spoken(top.ch)}” scores highest here, but the best row uses “${spoken(chosen)}”.`;
   const best = Math.max(top.score, 0.01);
   $("choices").replaceChildren(
     ...list.map(({ ch, score }) => {
       const item = document.createElement("li");
       const [glyph, bar, value] = ["b", "span", "span"].map((tag) => document.createElement(tag));
-      glyph.textContent = ch === "\u3000" ? "空" : ch;
+      glyph.textContent = ch === "\u3000" ? "␣" : ch;
       bar.className = "bar";
       const fill = document.createElement("i");
       fill.style.width = `${Math.max(0, (score / best) * 100)}%`;
@@ -423,7 +424,7 @@ async function explain(event) {
 function setPaused(paused) {
   settings.paused = paused;
   $("pause").setAttribute("aria-pressed", paused);
-  $("pause").textContent = paused ? "動かす" : "止める";
+  $("pause").textContent = paused ? "Play" : "Pause";
   if (!paused) samples = [];
   if (paused && result?.version === version) show();
   if (!source?.video) return;
@@ -437,14 +438,14 @@ function setPaused(paused) {
     if (turn === opening) say(title);
   };
   video.play().then(started, (error) => {
-    // 再生が始まる前に止めたときの中断は、失敗ではない。
+    // Pausing before playback starts aborts play(), which is not a failure.
     if (error.name === "AbortError" || turn !== opening) return;
     setPaused(true);
     const refused = error.name === "NotAllowedError";
     say(
       refused
-        ? "自動では再生できませんでした。「動かす」を押すと始まります。"
-        : `${title}を再生できませんでした。${error.message}`,
+        ? "Could not start automatically. Press Play to begin."
+        : `Could not play ${title}. ${error.message}`,
     );
   });
 }
@@ -533,12 +534,12 @@ function bind() {
     const used = useChars(typed.length ? typed : charset);
     if (!used.length) {
       $("chars-note").textContent =
-        "その文字は幅が合わず、使えませんでした。全角の文字を試してください。";
+        "The widths of those characters do not fit. Try full-width ones.";
       return;
     }
     press("charsets", typed.length ? undefined : "all");
     $("chars-note").textContent = typed.length
-      ? `使う文字は「${used.join("")}」です。絵が見えにくいときは、「文字の濃さ」のつまみを上げてください。`
+      ? `Using “${used.join("")}”. If the picture is hard to see, raise Ink.`
       : "";
   });
   $("dark").addEventListener("click", () => {
@@ -553,19 +554,19 @@ function bind() {
       await navigator.clipboard.writeText(text);
       say(done);
     } catch (error) {
-      say(`コピーできませんでした。${error.message}`);
+      say(`Could not copy. ${error.message}`);
     }
   };
   $("copy").addEventListener("click", () =>
     copy(
       result.lines.join("\n"),
-      "コピーしました。このページと同じフォントで見たときに、いちばんきれいに並びます。",
+      "Copied. It lines up best in the font this page uses.",
     ),
   );
   $("copy-options").addEventListener("click", () =>
     copy(
       JSON.stringify(options(), null, 2),
-      "いまの設定をコピーしました。engine.convert にそのまま渡せます。",
+      "Copied the current settings. You can pass them to engine.convert as they are.",
     ),
   );
   $("file").addEventListener("change", ({ target }) => {
@@ -589,4 +590,4 @@ function bind() {
 
 const spawn = () => new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
 const photoUrl = new URL("./astronaut.jpg", import.meta.url).href;
-start().catch((error) => say(`始められませんでした。${error.message}`));
+start().catch((error) => say(`Could not start. ${error.message}`));

@@ -62,14 +62,14 @@ export class AaPool {
     this.#members = members;
   }
 
-  /** spawn: worker.js を動かす Worker を1つ作る関数。wasm: ファイルの中身。 */
+  /** spawn: creates one Worker running worker.js. wasm: the contents of the file. */
   static async create({ wasm, sheet, spawn, size = defaultSize() }) {
     let members = [];
     try {
       while (members.length < size) members.push(remote(spawn()));
       await Promise.all(members.map((member) => member.ask("load", { wasm })));
     } catch (error) {
-      console.warn("ワーカーを使わずに変換します", error);
+      console.warn("Converting without workers", error);
       members.forEach((member) => member.close());
       members = [local()];
       await members[0].ask("load", { wasm });
@@ -90,9 +90,9 @@ export class AaPool {
   }
 
   /**
-   * pixels はRGBAの画素で、height は「行数 × dots」。options は AaEngine の convert と同じ。
+   * pixels are RGBA, and height is rows × dots. options are the same as for convert of AaEngine.
    *
-   * 前の結果を待たずに次を渡してもよい。渡した順に返る。
+   * You can call this again without waiting for the last result. Results come back in order.
    */
   async convert(pixels, width, height, options = {}, withTarget = false) {
     const key = `${width}x${height} ${options.style}`;
@@ -116,7 +116,7 @@ export class AaPool {
     return { ...result, lines: toLines(this.chars, result), target: answers[0].target, time, parts };
   }
 
-  /** 最後に渡した絵の、row行目のxから置くのに向いている文字。 */
+  /** The best characters to place at x in the given row of the last picture. */
   candidates(row, x, count) {
     return this.#members[row % this.#shared].ask("candidates", { row, x, count });
   }
@@ -164,7 +164,7 @@ function remote(worker) {
     broken = error;
     waiting.splice(0).forEach(({ reject }) => reject(error));
   };
-  worker.onerror = (event) => fail(new Error(event.message || "ワーカーを動かせませんでした"));
+  worker.onerror = (event) => fail(new Error(event.message || "Could not run the worker"));
   worker.onmessage = ({ data: { output, error } }) => {
     const { resolve, reject } = waiting.shift();
     if (error) reject(new Error(error));
@@ -182,7 +182,7 @@ function remote(worker) {
       }),
     close() {
       worker.terminate();
-      fail(new Error("閉じたあとに使おうとした"));
+      fail(new Error("The pool is closed"));
     },
   };
 }

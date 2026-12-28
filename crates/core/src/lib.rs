@@ -1,7 +1,7 @@
-//! 画素を受け取り、文字の並びを返すアスキーアートの変換エンジン。
+//! An ASCII art engine that takes pixels and returns rows of characters.
 //!
-//! 幅の違う文字を1行ぶん並べる組み合わせのうち、元の絵にいちばん近いものを動的計画法で選ぶ。
-//! 画面やブラウザ、フォントの読み込みには依存しない。
+//! For each row, dynamic programming picks the sequence of variable-width characters closest to the
+//! target. The engine does not depend on a screen, a browser, or font loading.
 
 #![forbid(unsafe_code)]
 
@@ -18,41 +18,46 @@ pub use sheet::{Glyph, Sheet, SheetError};
 
 use solve::Solver;
 
-/// 絵のどこを文字で写すか。
+/// Which aspect of the picture the characters reproduce.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
-    /// 暗い所だけを塗り、明るい所を白く残す。
+    /// Fills only the dark areas and leaves the light areas white.
     Shade,
-    /// 輪郭を取り出し、線の形に合う文字を選ぶ。
+    /// Extracts outlines and picks characters that fit the shape of the lines.
     Line,
-    /// 濃淡をそのまま写す。文字の形も使う。
+    /// Reproduces the tones as they are. Glyph shapes are used too.
     Tone,
-    /// 全角のマスごとに、平均の濃さだけで選ぶ。ほかと比べるための単純な方式。
+    /// Picks by average darkness alone for each full-width cell. A simple method to compare the
+    /// others against.
     Ramp,
 }
 
-/// 変換の設定。範囲の外の値は、範囲の端の値として扱う。
+/// Conversion settings. A value out of range is treated as the nearest end of the range.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Options {
     pub style: Style,
-    /// 細かい所の拾いやすさ。0で大きな形だけ、1で細かい模様まで拾う。[`Style::Ramp`] には効かない。
+    /// How readily fine detail is picked up. 0 keeps only large shapes, 1 picks up even fine
+    /// patterns. No effect on [`Style::Ramp`].
     pub detail: f32,
-    /// 短い線の落としやすさ。混み合う場所ほど落ちやすい。0で落とさず、1が標準。
-    /// [`Style::Line`] と [`Style::Tone`] だけに効く。
+    /// How readily short lines are dropped, more so in crowded areas. 0 drops none, 1 is the
+    /// default. Affects only [`Style::Line`] and [`Style::Tone`].
     pub prune: f32,
-    /// [`Style::Tone`] で、濃淡に重ねる線の濃さ。0で重ねず、1が標準。
+    /// Darkness of the lines over the tones in [`Style::Tone`]. 0 draws none, 1 is the default.
     pub outline: f32,
-    /// 絵の明るさ。-1から1で、0が標準。[`Style::Line`] には効かない。
+    /// Brightness of the picture, from -1 to 1. 0 is the default. No effect on [`Style::Line`].
     pub brightness: f32,
-    /// 明暗の差の倍率。0から1000で、1が標準。[`Style::Line`] には効かない。
+    /// Contrast multiplier, from 0 to 1000. 1 is the default. No effect on [`Style::Line`].
     pub contrast: f32,
-    /// 写す絵の濃さの倍率。大きいほど画数の多い文字を選ぶ。0以上で、1が標準。
+    /// Darkness multiplier for the target. Larger values pick characters with more strokes.
+    /// 0 or more, 1 is the default.
     pub ink: f32,
-    /// 余白の残しやすさ。0で薄いところにも文字を置き、1が標準。[`Style::Ramp`] には効かない。
+    /// How readily whitespace is kept. 0 places characters even in faint areas, 1 is the default.
+    /// No effect on [`Style::Ramp`].
     pub whitespace: f32,
-    /// 前のフレームと同じ文字を同じ位置に置くことへの加点。0なら毎回独立に選ぶ。
+    /// Bonus for placing the same character at the same position as in the previous frame. With 0,
+    /// every frame is chosen independently.
     pub stability: f32,
-    /// 暗い背景に明るい文字で表示するとき true。
+    /// True when the art is shown as light characters on a dark background.
     pub invert: bool,
 }
 
@@ -88,16 +93,16 @@ impl Default for Options {
     }
 }
 
-/// 置いた文字。`x` は行の左端からのピクセル位置。
+/// A placed character. `x` is its pixel position from the left edge of the row.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Placed {
-    /// [`Sheet::glyphs`] での番号。
+    /// Index into [`Sheet::glyphs`].
     pub glyph: u32,
     pub x: u32,
 }
 
-/// 変換の結果。行の高さは [`Sheet::height`] と同じ。
+/// The result of a conversion. The row height equals [`Sheet::height`].
 #[derive(Default)]
 pub struct Art {
     placed: Vec<Placed>,
@@ -118,13 +123,13 @@ impl Art {
         &self.placed
     }
 
-    /// 行ごとの、[`Art::placed`] での終わりの位置。
+    /// Where each row ends in [`Art::placed`].
     pub fn row_ends(&self) -> &[usize] {
         &self.row_ends
     }
 }
 
-/// 変換の本体。前回の結果を持つので、動画では同じものを使い続ける。
+/// The converter. It holds the previous result, so keep using the same one for a video.
 pub struct Engine {
     sheet: Sheet,
     solver: Solver,
@@ -153,18 +158,21 @@ impl Engine {
         &self.sheet
     }
 
-    /// 明るさの画像（0が黒、255が白）を文字に変える。
+    /// Converts a brightness image (0 is black, 255 is white) into characters.
     ///
-    /// 絵の1点は、文字の [`Sheet::grain`] ピクセル四方にあたる。高さは [`Sheet::dots`] の倍数に
-    /// 切り捨てる。大きさが前回と同じなら、`stability` のぶんだけ前回の結果を保つ。
+    /// One dot of the picture covers a square of [`Sheet::grain`] font pixels on each side. The
+    /// height is rounded down to a multiple of [`Sheet::dots`]. If the size is the same as last
+    /// time, the previous result is kept as far as `stability` allows.
     pub fn convert(&mut self, luma: &[u8], width: usize, options: &Options) -> &Art {
         self.convert_part(luma, width, options, 0, 1)
     }
 
-    /// [`Engine::convert`] のうち、`parts` 行ごとに `part` 行目だけを変換する。ほかの行は空にする。
+    /// Like [`Engine::convert`], but converts only row `part` out of every `parts` rows. The other
+    /// rows are left empty.
     ///
-    /// `part` を変えたエンジンを別々のスレッドで動かし、行を集めると、1つで変換したのと同じになる。
-    /// 動画では、エンジンごとに `part` と `parts` を変えずに全部のフレームを渡す。
+    /// Running engines with different `part` values on separate threads and collecting their rows
+    /// gives the same result as converting with one engine. For a video, pass every frame to each
+    /// engine without changing its `part` and `parts`.
     pub fn convert_part(
         &mut self,
         luma: &[u8],
@@ -219,19 +227,22 @@ impl Engine {
         &self.art
     }
 
-    /// 直前の変換の結果。
+    /// The result of the last conversion.
     pub fn art(&self) -> &Art {
         &self.art
     }
 
-    /// 直前の変換で文字に写そうとした絵。幅は渡した画像と同じ、高さは [`Sheet::dots`] の倍数。
+    /// The target of the last conversion. It is as wide as the input image, and its height is a
+    /// multiple of [`Sheet::dots`].
     pub fn target(&self) -> &[f32] {
         self.target.map()
     }
 
-    /// 直前に変換した絵の、`row` 行目の `x` ピクセルから置くのに向いている文字を、点数の高い順に返す。
+    /// Returns the characters best suited to start at pixel `x` of row `row` in the last converted
+    /// picture, highest score first.
     ///
-    /// 点数は、絵との差の二乗和が減る量から、空白以外の文字1つぶんの減点を引いたもの。
+    /// The score is how much the character reduces the sum of squared differences from the picture,
+    /// minus the penalty that each non-blank character pays.
     pub fn candidates(&self, row: usize, x: usize, count: usize) -> Vec<(u32, f32)> {
         let width = self.width * self.sheet.grain();
         if row >= self.art.row_ends.len() || x >= width {
@@ -252,7 +263,7 @@ impl Engine {
     }
 }
 
-/// RGBAの画素を明るさに直して `luma` に入れる。透けた部分は白い紙に重ねたものとして扱う。
+/// Converts RGBA pixels to brightness in `luma`, laying transparent areas over white paper.
 pub fn luma_from_rgba(rgba: &[u8], luma: &mut Vec<u8>) {
     luma.clear();
     luma.extend(rgba.as_chunks::<4>().0.iter().map(|pixel| {
@@ -260,7 +271,7 @@ pub fn luma_from_rgba(rgba: &[u8], luma: &mut Vec<u8>) {
         let [r, g, b, a] = [0, 8, 16, 24].map(|shift| pixel >> shift & 255);
         let value = (r * 77 + g * 150 + b * 29) >> 8;
         let sum = value * a + 255 * (255 - a) + 127;
-        // 65535より小さい数では、255で割った商と同じになる。
+        // For numbers below 65535, this equals the quotient of division by 255.
         ((sum + 1 + (sum >> 8)) >> 8) as u8
     }));
 }
