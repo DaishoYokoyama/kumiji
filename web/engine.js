@@ -139,7 +139,9 @@ export function sheetFromFont(context, font, height, chars) {
   context.textBaseline = "alphabetic";
   context.fontKerning = "none";
   const { fontBoundingBoxAscent: ascent, fontBoundingBoxDescent: descent } = context.measureText("国");
-  const baseline = Math.round((height - (ascent + descent)) / 2 + ascent);
+  // Safari on iOS rounds the ascent up. Rounding a half up too would push "_" out of the row, and the
+  // engine would take it for a blank.
+  const baseline = Math.ceil((height - (ascent + descent)) / 2 + ascent - 0.5);
   const glyphs = [];
   const coverage = [];
   for (const ch of chars) {
