@@ -61,5 +61,3 @@ Setup and options are in the [docs](docs/usage.md).
 ## License
 
 [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). The font is under the [IPA Font License](fonts/README.md). The wave is Hokusai's [*Under the Wave off Kanagawa*](https://www.metmuseum.org/art/collection/search/45434) and the crow is Kawanabe Kyōsai's [*Crow and the Moon*](https://www.metmuseum.org/art/collection/search/54631), both public domain images from The Met.
-
-The demo also draws Mona, an ASCII art character from Japanese message boards whose author is unknown. The licenses above grant no rights in the character itself. If you hold rights in it and want it removed, please open an issue.
